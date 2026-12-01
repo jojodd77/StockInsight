@@ -1,0 +1,20 @@
+[Unit]
+Description=StockInsight campus web application
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/StockInsight
+Environment=WEB_PORT=21772
+Environment=BIND_ADDRESS=0.0.0.0
+Environment=APP_ENV=production
+Environment=ALLOWED_ORIGINS=http://10.122.198.143:21772,http://10.122.244.107:21772,http://bupt.ibyteai.com:21772
+ExecStart=/usr/bin/bash %h/StockInsight/deploy/run-campus.sh
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

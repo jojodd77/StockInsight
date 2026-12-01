@@ -1,0 +1,265 @@
+export type Stock = {
+  code: string;
+  name: string;
+  market: string;
+  industry: string;
+  price: number;
+  previous_close: number;
+  change: number;
+  change_percent: number;
+  open: number;
+  high: number;
+  low: number;
+  volume: number;
+  market_cap?: string;
+  pe_ttm?: number;
+  pb?: number;
+  turnover_rate?: number;
+};
+
+export type CatalogStock = Stock & {
+  sparkline?: number[];
+};
+
+export type Meta = {
+  source: string;
+  updated_at: string;
+  is_mock: boolean;
+};
+
+export type Bar = {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ma5: number | null;
+  ma10?: number | null;
+  ma20: number | null;
+  boll_upper: number | null;
+  boll_lower: number | null;
+  rsi: number | null;
+  macd_dif?: number | null;
+  macd_dea?: number | null;
+  macd_hist?: number | null;
+};
+
+export type Quotes = {
+  code: string;
+  bars: Bar[];
+  volume_unit: string;
+  adjustment: string;
+  data_version: string;
+};
+
+export type News = {
+  id: string;
+  code: string;
+  title: string;
+  type: string;
+  summary: string;
+  raw: string;
+  cleaned: string;
+  sentiment: number;
+  source: string;
+  published_at: string;
+  content_scope: string;
+  original_url: null;
+  is_mock: boolean;
+};
+
+export type Analysis = {
+  code: string;
+  name: string;
+  score: number;
+  verdict: string;
+  summary: string;
+  factors: {
+    key: string;
+    name: string;
+    weight: number;
+    value: number;
+    contribution: number;
+    reason: string;
+  }[];
+  risks: string[];
+  as_of: string;
+  data_version: string;
+  rule_version: string;
+};
+
+export type Backtest = {
+  code: string;
+  name: string;
+  params: Record<string, number | string>;
+  equity: { date: string; strategy: number; benchmark: number }[];
+  trades: {
+    action: string;
+    signal_date: string;
+    date: string;
+    price: number;
+    quantity: number;
+    cost: number;
+    reason: string;
+  }[];
+  metrics: {
+    total_return: number;
+    max_drawdown: number;
+    benchmark_return: number;
+    win_rate: number | null;
+    trades: number;
+    final_assets: number;
+    cash: number;
+    shares: number;
+  };
+  start: string;
+  end: string;
+  assumptions: string[];
+  data_version: string;
+  strategy_version: string;
+  snapshot: string;
+  no_trade_reason: string | null;
+};
+
+export type RecordItem = {
+  id: string;
+  code: string;
+  kind: string;
+  created_at: string;
+  payload: Analysis | Backtest;
+};
+
+export type Holding = {
+  code: string;
+  name: string;
+  industry: string;
+  shares: number;
+  avg_cost: number;
+  updated_at: string;
+  price: number;
+  market_value: number;
+  cost_value: number;
+  pnl: number;
+  pnl_pct: number;
+  day_pnl: number;
+};
+
+export type ScreenerItem = {
+  code: string;
+  name: string;
+  industry: string;
+  market: string;
+  price: number;
+  change_percent: number;
+  market_cap: string;
+  pe_ttm: number;
+  pb: number;
+  turnover_rate: number;
+  ma5: number;
+  ma20: number;
+  rsi: number | null;
+  macd_hist: number | null;
+  vol_ratio: number;
+  golden_cross: boolean;
+  above_ma20: boolean;
+  score: number;
+  verdict: string;
+};
+
+export type AiDiagnosis = {
+  code: string;
+  name: string;
+  headline: string;
+  bullets: string[];
+  disclaimer: string;
+  metrics: {
+    close: number;
+    ma5: number;
+    ma20: number;
+    rsi: number;
+    macd_hist: number;
+    boll_upper: number;
+    boll_lower: number;
+  };
+};
+
+export type Envelope<T> = {
+  data: T;
+  meta: Meta;
+  error: { code: string; message: string } | null;
+};
+
+export const isRemoteApi = Boolean(import.meta.env.VITE_API_BASE_URL);
+export const configuredTimeout = Number(import.meta.env.VITE_API_TIMEOUT_MS);
+export const apiTimeoutMs =
+  Number.isFinite(configuredTimeout) && configuredTimeout >= 1000
+    ? Math.min(configuredTimeout, 120000)
+    : isRemoteApi
+      ? 90000
+      : 12000;
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<Envelope<T>> {
+  const root = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+  const timeout = AbortSignal.timeout(apiTimeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  try {
+    const response = await fetch(`${root}${path}`, {
+      ...options,
+      signal,
+      headers: {
+        Accept: 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers,
+      },
+    });
+    const result = (await response.json()) as Envelope<T>;
+    if (!response.ok || result.data === null) {
+      throw new Error(result.error?.message || `服务返回错误（${response.status}）`);
+    }
+    return result;
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    if (timeout.aborted) {
+      throw new Error(
+        isRemoteApi
+          ? '云端服务响应超时，可能正在唤醒，请稍后点击重试。'
+          : '请求超时，请检查后端服务并重试。',
+      );
+    }
+    if (err instanceof TypeError || err instanceof SyntaxError) {
+      throw new Error(
+        isRemoteApi
+          ? '云端服务暂未就绪或连接失败，可能正在唤醒，请稍后点击重试。'
+          : '无法连接后端服务，请确认 API（8000 端口）已启动后重试。',
+      );
+    }
+    throw err;
+  }
+}
+
+export function download(name: string, data: unknown) {
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' }),
+  );
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export const money = (value?: number | null) =>
+  value == null
+    ? '—'
+    : value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const signed = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(2)}`;
+
+export const stamp = (value: string) => value.replace('T', ' ').slice(0, 16);
+
+export const formatVolume = (vol?: number | null) => {
+  if (vol == null) return '—';
+  if (vol >= 10000) return `${(vol / 10000).toFixed(2)} 万手`;
+  return `${vol.toLocaleString('zh-CN')} 手`;
+};
