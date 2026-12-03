@@ -24,5 +24,6 @@ artifacts/
 report.tex
 report_bupt/
 dev_requi.html
+backend/sample_*.json
 
 

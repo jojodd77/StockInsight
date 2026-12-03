@@ -113,7 +113,7 @@ Render Blueprint 已关闭服务的自动部署触发（autoDeployTrigger: off�
 - `deploy/campus_app.py` 将前端生产资源与 FastAPI API 挂在同一端口；源码仍保持前后端分离，前端通过同来源 `/api` 通信。
 - 正式服务 `stockinsight.service` 监听分配的 21772，设置失败自动重启，允许来源限定为三个课程服务器地址，数据库存放在 `runtime/data/research.sqlite3`。
 - 已在服务器验证首页及 health、search、stock、quotes、screener、portfolio 返回 200；已从在线浏览器输入 000001，观察到平安银行报价和图表更新，相关接口成功，控制台无警告或错误。
-- **账号 `Linger=no`**：用户服务已 enabled，但不能保证退出最后一个 SSH 会话或服务器重启后无人登录时继续运行。请暂保留 WinSCP 连接，并向老师申请对该账号开启 linger 或使用学校统一进程托管；没有擅自修改此权限。
+- **已为该账号开启 linger**：`Linger=yes`，用户级 systemd 网站服务在退出最后一个 SSH 会话后继续运行，关闭 WinSCP 不影响访问。服务器重启后仍需账号登录一次或由管理员确认开机自启。
 - 无登录和用户隔离，研究记录与模拟持仓可能为访客共享。不要输入真实资产或个人信息。
 - 代码仓库尚未创建，因此目前只有在线应用链接，课程要求的仓库链接仍待补齐。
 

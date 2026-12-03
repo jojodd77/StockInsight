@@ -1051,8 +1051,15 @@ function App() {
           {/* View 6: Practical A-Share Investor Toolbox */}
           {stock && activeTab === 'tools' && <InvestorTools stock={stock} onNotify={notify} />}
 
-          {/* View 7: Market Intelligence Feed */}
-          {stock && activeTab === 'news' && <NewsFeed code={stock.code} news={news} />}
+          {/* View 7: Real Off-Market Intelligence & Subscriptions */}
+          {activeTab === 'news' && (
+            <NewsFeed
+              code={stock?.code || requestedCode}
+              stockName={stock?.name}
+              catalog={catalog}
+              onNotify={notify}
+            />
+          )}
 
           <footer className="app-footer">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

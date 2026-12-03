@@ -184,6 +184,45 @@ export type AiDiagnosis = {
   };
 };
 
+export type IntelItem = {
+  id: number;
+  stock_code: string;
+  source: string;
+  media: string;
+  title: string;
+  raw_title: string;
+  raw_content: string;
+  clean_content: string;
+  url: string;
+  content_hash: string;
+  hot_score: number;
+  published_at: string;
+  fetched_at: string;
+};
+
+export type IntelFetchStats = {
+  query: string;
+  fetched: number;
+  inserted: number;
+  skipped: number;
+  total: number;
+  fetched_at: string;
+  sources: string[];
+  warning?: string;
+};
+
+export type IntelSubscription = {
+  id: number;
+  query: string;
+  label: string;
+  sources: string[];
+  interval_minutes: number;
+  enabled: boolean;
+  last_fetched_at: string;
+  created_at: string;
+  item_count: number;
+};
+
 export type Envelope<T> = {
   data: T;
   meta: Meta;

@@ -1,10 +1,12 @@
+import asyncio
 import logging
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Generic, TypeVar
+from typing import Generic, List, TypeVar
 from uuid import uuid4
 
 from pathlib import Path
@@ -13,6 +15,18 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
+
+_BACKEND_ROOT = str(Path(__file__).resolve().parents[1])
+if _BACKEND_ROOT not in sys.path:
+    sys.path.insert(0, _BACKEND_ROOT)
+
+from db import (
+    delete_subscription,
+    fetch_and_store_intel,
+    list_subscriptions,
+    query_intel,
+    upsert_subscription,
+)
 from .provider import STOCKS
 from .live_market import fetch_live_bars, fetch_live_stock, live_timestamp
 from .research import (
@@ -370,6 +384,132 @@ def ai_chat(body: AiChatInput, request: Request):
         stock_dict = {**vars(s), "change_percent": round((s.price / s.previous_close - 1) * 100, 2)}
         bars = bars_for(body.code)
     return envelope(request, diagnose_stock(stock_dict, bars, body.question))
+
+
+# ============================================================================
+# Part 2: 真实 A 股场外信息源（抓取、清洗去重入库、多源聚合、订阅与定时轮询）
+# ============================================================================
+class IntelFetchInput(BaseModel):
+    query: str = Field(min_length=1, max_length=60)
+    sources: List[str] | None = None
+    limit: int = Field(default=15, ge=1, le=30)
+
+
+class SubscriptionInput(BaseModel):
+    query: str = Field(min_length=1, max_length=60)
+    label: str | None = Field(default=None, max_length=60)
+    sources: List[str] | None = None
+    interval_minutes: int = Field(default=15, ge=1, le=1440)
+    enabled: bool = True
+    fetch_now: bool = True
+
+
+@api.post("/api/intel/fetch")
+def intel_fetch(body: IntelFetchInput, request: Request):
+    stats = fetch_and_store_intel(body.query, sources=body.sources, limit=body.limit)
+    return {
+        "data": stats,
+        "request_id": request.state.request_id,
+        "meta": {"source": "东方财富资讯 + 巨潮资讯公告（真实场外源）", "updated_at": now(), "is_mock": False},
+        "error": None,
+    }
+
+
+@api.get("/api/intel")
+def intel_list(
+    request: Request,
+    query: str | None = None,
+    source: str = "all",
+    sort: str = "time",
+    limit: int = 60,
+):
+    data = query_intel(query=query, source=source, sort=sort, limit=max(1, min(200, limit)))
+    return {
+        "data": data,
+        "request_id": request.state.request_id,
+        "meta": {"source": "SQLite 真实场外情报库", "updated_at": now(), "is_mock": False},
+        "error": None,
+    }
+
+
+@api.get("/api/intel/subscriptions")
+def intel_subscriptions_get(request: Request):
+    return {
+        "data": list_subscriptions(),
+        "request_id": request.state.request_id,
+        "meta": {"source": "SQLite 订阅管理", "updated_at": now(), "is_mock": False},
+        "error": None,
+    }
+
+
+@api.post("/api/intel/subscriptions")
+def intel_subscriptions_create(body: SubscriptionInput, request: Request):
+    sub = upsert_subscription(
+        query=body.query,
+        label=body.label,
+        sources=body.sources,
+        interval_minutes=body.interval_minutes,
+        enabled=body.enabled,
+    )
+    fetch_stats = None
+    if body.fetch_now:
+        fetch_stats = fetch_and_store_intel(sub["query"], sources=sub["sources"], limit=15)
+    subs = list_subscriptions()
+    updated_sub = next((s for s in subs if s["query"] == sub["query"]), sub)
+    return {
+        "data": {"subscription": updated_sub, "fetch_stats": fetch_stats, "subscriptions": subs},
+        "request_id": request.state.request_id,
+        "meta": {"source": "SQLite 订阅管理", "updated_at": now(), "is_mock": False},
+        "error": None,
+    }
+
+
+@api.delete("/api/intel/subscriptions/{sub_id}")
+def intel_subscriptions_delete(sub_id: int, request: Request):
+    subs = delete_subscription(sub_id)
+    return {
+        "data": subs,
+        "request_id": request.state.request_id,
+        "meta": {"source": "SQLite 订阅管理", "updated_at": now(), "is_mock": False},
+        "error": None,
+    }
+
+
+async def _subscription_scheduler_loop():
+    """轻量级后台定时轮询：按每条订阅设定的 interval_minutes 自动抓取新情报。"""
+    tz = timezone(timedelta(hours=8))
+    while True:
+        await asyncio.sleep(60)
+        try:
+            subs = list_subscriptions()
+            current = datetime.now(tz)
+            for s in subs:
+                if not s.get("enabled"):
+                    continue
+                last = s.get("last_fetched_at") or ""
+                due = True
+                if last:
+                    try:
+                        last_dt = datetime.strptime(last[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+                        due = (current - last_dt).total_seconds() >= int(s["interval_minutes"]) * 60
+                    except Exception:
+                        due = True
+                if due:
+                    stats = await asyncio.to_thread(
+                        fetch_and_store_intel, s["query"], s["sources"], 15
+                    )
+                    logger.info(
+                        "auto_poll query=%s fetched=%s inserted=%s skipped=%s",
+                        s["query"], stats["fetched"], stats["inserted"], stats["skipped"],
+                    )
+        except Exception:
+            logger.exception("subscription_scheduler_tick_failed")
+
+
+@api.on_event("startup")
+async def _start_scheduler():
+    if os.getenv("DISABLE_INTEL_SCHEDULER") != "1":
+        asyncio.create_task(_subscription_scheduler_loop())
 
 
 # Search is a reserved static endpoint; put it ahead of /stocks/{code}.
