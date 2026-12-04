@@ -61,8 +61,8 @@ import './styles.css';
 type TabId = 'overview' | 'heatmap' | 'screener' | 'compare' | 'portfolio' | 'insight' | 'backtest' | 'tools' | 'news';
 
 const RESEARCH_NAV = [
-  { id: 'news' as const, label: '市场情报', icon: Newspaper, badge: 'LIVE' },
   { id: 'overview' as const, label: '全景行情', icon: CandlestickChart },
+  { id: 'news' as const, label: '市场情报', icon: Newspaper, badge: 'LIVE' },
   { id: 'heatmap' as const, label: '市场热力图', icon: Flame, badge: 'HOT' },
   { id: 'screener' as const, label: '选股雷达', icon: Radar, badge: 'NEW' },
   { id: 'compare' as const, label: '多股对比', icon: GitCompareArrows },
