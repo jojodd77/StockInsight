@@ -74,7 +74,7 @@ def connect_intel_db() -> sqlite3.Connection:
             id               INTEGER PRIMARY KEY AUTOINCREMENT,
             query            TEXT NOT NULL UNIQUE,
             label            TEXT NOT NULL,
-            sources          TEXT NOT NULL DEFAULT 'eastmoney_news,cninfo_ann',
+            sources          TEXT NOT NULL DEFAULT 'eastmoney_news,cninfo_ann,sina_playwright',
             interval_minutes INTEGER NOT NULL DEFAULT 15,
             enabled          INTEGER NOT NULL DEFAULT 1,
             last_fetched_at  TEXT DEFAULT '',
@@ -82,6 +82,23 @@ def connect_intel_db() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS intel_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    seeded = conn.execute("SELECT 1 FROM intel_meta WHERE key = 'seeded_default_sub'").fetchone()
+    if not seeded:
+        cnt = conn.execute("SELECT COUNT(*) FROM intel_subscriptions").fetchone()[0]
+        if cnt == 0:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO intel_subscriptions
+                    (query, label, sources, interval_minutes, enabled, last_fetched_at, created_at)
+                VALUES ('600519', '贵州茅台 (600519)', 'eastmoney_news,cninfo_ann,sina_playwright', 15, 1, '', ?)
+                """,
+                (now_str(),),
+            )
+        conn.execute("INSERT OR IGNORE INTO intel_meta (key, value) VALUES ('seeded_default_sub', '1')")
+        conn.commit()
     return conn
 
 
