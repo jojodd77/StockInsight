@@ -65,6 +65,7 @@ export function NewsFeed({
     setActiveQuery(code);
     setSubQuery(code);
     setSubLabel(stockName ? `${stockName} (${code})` : code);
+    setLastStats(null);
   }, [code, stockName]);
 
   async function loadIntel(q: string, src = sourceFilter, sort = sortBy) {
@@ -327,7 +328,7 @@ export function NewsFeed({
         )}
 
         {/* Deduplication Stats Banner (CP2 / CP3 Proof) */}
-        {lastStats && (
+        {lastStats && (!activeQuery || lastStats.query === activeQuery) && (
           <div
             className="mono"
             style={{

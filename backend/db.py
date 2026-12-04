@@ -189,8 +189,12 @@ def query_intel(
     params: List[object] = []
     if query and query.strip():
         q = normalize_query(query)
-        clauses.append("(stock_code = ? OR title LIKE ? OR clean_content LIKE ?)")
-        params.extend([q, f"%{q}%", f"%{q}%"])
+        if q.isdigit() and len(q) == 6:
+            clauses.append("stock_code = ?")
+            params.append(q)
+        else:
+            clauses.append("(stock_code = ? OR title LIKE ? OR clean_content LIKE ?)")
+            params.extend([q, f"%{q}%", f"%{q}%"])
     if source and source != "all":
         clauses.append("source = ?")
         params.append(source)
