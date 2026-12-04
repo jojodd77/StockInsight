@@ -61,6 +61,7 @@ import './styles.css';
 type TabId = 'overview' | 'heatmap' | 'screener' | 'compare' | 'portfolio' | 'insight' | 'backtest' | 'tools' | 'news';
 
 const RESEARCH_NAV = [
+  { id: 'news' as const, label: '市场情报', icon: Newspaper, badge: 'LIVE' },
   { id: 'overview' as const, label: '全景行情', icon: CandlestickChart },
   { id: 'heatmap' as const, label: '市场热力图', icon: Flame, badge: 'HOT' },
   { id: 'screener' as const, label: '选股雷达', icon: Radar, badge: 'NEW' },
@@ -72,7 +73,6 @@ const TOOLS_NAV = [
   { id: 'portfolio' as const, label: '模拟持仓', icon: Briefcase, badge: '账本' },
   { id: 'backtest' as const, label: '策略回测', icon: WalletCards },
   { id: 'tools' as const, label: '股民工具箱', icon: Calculator },
-  { id: 'news' as const, label: '市场情报', icon: Newspaper },
 ];
 
 function loadSaved<T>(key: string, fallback: T): T {
@@ -761,7 +761,9 @@ function App() {
                     <span>·</span>
                     <span>{stock.market}</span>
                     <span>·</span>
-                    <span className="mono">快照 {meta ? stamp(meta.updated_at) : '—'}</span>
+                    <span className="mono">
+                      {meta?.is_mock === false ? '实时更新' : '模拟快照'} {meta ? stamp(meta.updated_at) : '—'}
+                    </span>
                   </div>
                 </div>
 

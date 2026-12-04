@@ -162,6 +162,35 @@ def get_stock(code: str, request: Request, mode: str = "mock", provider: MockSto
         return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码，例如 600519。")
     if mode == "live":
         live = fetch_live_stock(code)
+        if live is None:
+            live_bars = fetch_live_bars(code, limit=5)
+            if live_bars and len(live_bars) >= 2:
+                last_b, prev_b = live_bars[-1], live_bars[-2]
+                base = provider.get(code)
+                price_v = float(last_b["close"])
+                prev_v = float(prev_b["close"])
+                chg = round(price_v - prev_v, 2)
+                pct = round((chg / prev_v) * 100, 2) if prev_v else 0.0
+                live = {
+                    "code": code,
+                    "name": base.name if base else code,
+                    "market": base.market if base else ("上海证券交易所" if code.startswith("6") else "深圳证券交易所"),
+                    "industry": base.industry if base else "A股",
+                    "currency": "CNY",
+                    "price": round(price_v, 2),
+                    "previous_close": round(prev_v, 2),
+                    "change": chg,
+                    "change_percent": pct,
+                    "price_type": "live_quote",
+                    "open": float(last_b["open"]),
+                    "high": float(last_b["high"]),
+                    "low": float(last_b["low"]),
+                    "volume": int(last_b["volume"]),
+                    "market_cap": base.market_cap if base else "—",
+                    "pe_ttm": base.pe_ttm if base else 0.0,
+                    "pb": base.pb if base else 0.0,
+                    "turnover_rate": base.turnover_rate if base else 0.0,
+                }
         if live is not None:
             return {
                 "data": StockData(**live),
