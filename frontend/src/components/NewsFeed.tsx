@@ -200,7 +200,7 @@ export function NewsFeed({
           <div className="card-title-group">
             <h2>
               <Newspaper size={18} style={{ color: 'var(--accent)' }} />
-              真实 A 股场外情报中心（多源抓取 · 清洗去重 · 定时订阅）
+              真实 A 股场外情报中心（多源抓取 / 清洗去重 / 定时订阅）
             </h2>
             <p>
               已接入东方财富财经资讯与巨潮资讯网官方公告，自动剥离 HTML 与模板噪点并按 SHA-256 幂等入库

@@ -148,7 +148,7 @@ export function PortfolioView({
                 <select id="pf-stock" value={code} onChange={(e) => handleCodeChange(e.target.value)}>
                   {catalog.map((s) => (
                     <option key={s.code} value={s.code}>
-                      {s.name} ({s.code}) · 现价 ¥{money(s.price)}
+                      {s.name} ({s.code}) 现价 ¥{money(s.price)}
                     </option>
                   ))}
                 </select>

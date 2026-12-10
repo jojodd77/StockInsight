@@ -43,6 +43,55 @@ export type Bar = {
   macd_dif?: number | null;
   macd_dea?: number | null;
   macd_hist?: number | null;
+  pct_change?: number;
+  vol_ratio?: number;
+  vol_surge?: boolean;
+  limit_flag?: 'UP' | 'DOWN' | null;
+};
+
+export type IntradayPoint = {
+  time: string;
+  datetime: string;
+  price: number;
+  avg: number;
+  volume: number;
+};
+
+export type IntradayData = {
+  code: string;
+  name: string;
+  pre_close: number;
+  points: IntradayPoint[];
+  is_mock: boolean;
+};
+
+export type CapitalFlowDay = {
+  date: string;
+  main_net: number;
+  super_net: number;
+  large_net: number;
+  medium_net: number;
+  small_net: number;
+  main_ratio: number;
+};
+
+export type CapitalFlowData = {
+  code: string;
+  days: CapitalFlowDay[];
+  total_main_net: number;
+  unit: string;
+  is_mock: boolean;
+};
+
+export type BenchmarkData = {
+  code: string;
+  benchmark_name: string;
+  period: string;
+  stock_return: number;
+  index_return: number;
+  alpha: number;
+  series: { date: string; stock_pct: number; index_pct: number; alpha: number }[];
+  is_mock: boolean;
 };
 
 export type Quotes = {

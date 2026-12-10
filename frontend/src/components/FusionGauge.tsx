@@ -1,5 +1,12 @@
-import { Sparkles, TrendingDown, TrendingUp, Minus } from 'lucide-react';
+import { AlertTriangle, Sparkles, TrendingDown, TrendingUp, Minus } from 'lucide-react';
 import { signed, type Analysis } from '../api';
+
+const SHORT_KEY: Record<string, string> = {
+  trend: '趋',
+  macd: '能',
+  rsi: '强',
+  volume: '量',
+};
 
 export function FusionGauge({
   analysis,
@@ -25,14 +32,14 @@ export function FusionGauge({
     analysis.verdict === '偏多' ? 'bull' : analysis.verdict === '偏空' ? 'bear' : 'flat';
 
   return (
-    <article className="glass-card card-pad">
-      <div className="card-header">
+    <article className="glass-card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="card-header" style={{ marginBottom: 0 }}>
         <div className="card-title-group">
           <h2>
             <Sparkles size={17} style={{ color: 'var(--accent)' }} />
             多因子规则研判
           </h2>
-          <p>{analysis.rule_version} · 可复现规则实算</p>
+          <p>{analysis.rule_version} / 可复现规则实算</p>
         </div>
         {onInspect && (
           <button type="button" className="glass-btn" style={{ padding: '6px 11px', fontSize: 12 }} onClick={onInspect}>
@@ -108,15 +115,16 @@ export function FusionGauge({
         </p>
       </div>
 
-      <div className="factor-list">
+      <div className="factor-list" style={{ marginTop: 0 }}>
         {analysis.factors.map((f) => {
           const pct = Math.max(4, Math.min(100, ((f.value + 1) / 2) * 100));
           const barColor = f.value > 0.05 ? 'var(--up)' : f.value < -0.05 ? 'var(--down)' : 'var(--accent)';
+          const tagText = SHORT_KEY[f.key] || (f.key.length <= 2 ? f.key : f.key.slice(0, 2).toUpperCase());
           return (
             <div className="factor-row" key={f.key}>
               <div className="factor-row-head">
                 <span>
-                  <i className="factor-tag">{f.key}</i>
+                  <i className="factor-tag">{tagText}</i>
                   {f.name}
                   <small style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
                     ({Math.round(f.weight * 100)}%)
@@ -129,11 +137,33 @@ export function FusionGauge({
               <div className="progress-track">
                 <div className="progress-fill" style={{ width: `${pct}%`, background: barColor }} />
               </div>
-              {!compact && <p className="factor-desc">{f.reason} · 贡献 {signed(f.contribution)}</p>}
+              {!compact && <p className="factor-desc">{f.reason}（贡献 {signed(f.contribution)}）</p>}
             </div>
           );
         })}
       </div>
+
+      {analysis.risks.length > 0 && (
+        <div
+          style={{
+            marginTop: 'auto',
+            padding: '10px 12px',
+            borderRadius: 12,
+            background: 'var(--bg-glass-subtle)',
+            border: '1px solid var(--border-glass)',
+            fontSize: 11.5,
+            lineHeight: 1.5,
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: '#fbbf24', marginBottom: 4 }}>
+            <AlertTriangle size={12} /> 量化风控提示
+          </div>
+          {analysis.risks.slice(0, 2).map((r, i) => (
+            <div key={i} style={{ marginTop: i > 0 ? 4 : 0 }}>{r}</div>
+          ))}
+        </div>
+      )}
     </article>
   );
 }

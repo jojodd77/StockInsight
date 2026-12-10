@@ -28,11 +28,19 @@ from db import (
     upsert_subscription,
 )
 from .provider import STOCKS
-from .live_market import fetch_live_bars, fetch_live_stock, live_timestamp
+from .live_market import (
+    fetch_live_bars,
+    fetch_live_capital_flow,
+    fetch_live_intraday,
+    fetch_live_stock,
+    live_timestamp,
+)
 from .research import (
     bars_for,
     news_for,
     analysis_for,
+    mock_intraday_for,
+    mock_capital_flow_for,
     run_backtest,
     save_record,
     read_records,
@@ -251,7 +259,7 @@ def quotes(code: str, request: Request, period: str = "3m", start: str | None = 
         if live_bars is not None:
             sliced = live_bars[-{'1m': 22, '3m': 66, '1y': 252}[period]:]
             return {
-                "data": {"code": code, "bars": sliced, "volume_unit": "手", "adjustment": "前复权（实时）", "data_version": "live-daily-v1"},
+                "data": {"code": code, "bars": sliced, "volume_unit": "手", "adjustment": "前复权（实时）", "data_version": "live-daily-v2"},
                 "request_id": request.state.request_id,
                 "meta": {"source": "东方财富公开日线（实时）", "updated_at": live_timestamp(), "is_mock": False},
                 "error": None,
@@ -275,6 +283,184 @@ def quotes(code: str, request: Request, period: str = "3m", start: str | None = 
     return envelope(request, {"code": code, "bars": bars, "volume_unit": "手", "adjustment": "模拟未复权", "data_version": VERSION})
 
 
+@api.get("/api/stocks/{code}/intraday")
+def intraday(code: str, request: Request, mode: str = "live"):
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码，例如 600519。")
+    if mode == "live":
+        live = fetch_live_intraday(code)
+        if live is not None:
+            return {
+                "data": live,
+                "request_id": request.state.request_id,
+                "meta": {"source": "东方财富实时分时行情", "updated_at": live_timestamp(), "is_mock": False},
+                "error": None,
+            }
+    error = stock_exists(code, request)
+    if error is not None:
+        return error
+    return envelope(request, mock_intraday_for(code))
+
+
+@api.get("/api/stocks/{code}/capital-flow")
+def capital_flow(code: str, request: Request, mode: str = "live", limit: int = 10):
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码，例如 600519。")
+    lim = max(5, min(20, limit))
+    if mode == "live":
+        live = fetch_live_capital_flow(code, limit=lim)
+        if live is not None:
+            total_main = round(sum(r["main_net"] for r in live), 2)
+            return {
+                "data": {"code": code, "days": live, "total_main_net": total_main, "unit": "万元", "is_mock": False},
+                "request_id": request.state.request_id,
+                "meta": {"source": "东方财富主力资金流向（实时）", "updated_at": live_timestamp(), "is_mock": False},
+                "error": None,
+            }
+    error = stock_exists(code, request)
+    if error is not None:
+        return error
+    days = mock_capital_flow_for(code, limit=lim)
+    return envelope(request, {"code": code, "days": days, "total_main_net": round(sum(r["main_net"] for r in days), 2), "unit": "万元", "is_mock": True})
+
+
+BENCHMARKS = {
+    "sh": ("1.000001", "上证指数 (000001.SH)"),
+    "hs300": ("1.000300", "沪深300 (000300.SH)"),
+    "cyb": ("0.399006", "创业板指 (399006.SZ)"),
+}
+
+
+@api.get("/api/stocks/{code}/benchmark")
+def benchmark_compare(code: str, request: Request, period: str = "3m", mode: str = "live", index: str = "sh"):
+    """个股 vs 大盘指数（上证指数/沪深300/创业板指）同期归一化收益对比与超额收益 Alpha。"""
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
+    count = {'1m': 22, '3m': 66, '1y': 252}.get(period, 66)
+    secid_idx, idx_name = BENCHMARKS.get(index, BENCHMARKS["sh"])
+    stock_bars = None
+    index_bars = None
+    is_mock = True
+    if mode == "live":
+        stock_bars = fetch_live_bars(code, limit=260)
+        index_bars = fetch_live_bars(secid_idx.split(".")[1], limit=260, secid_override=secid_idx)
+        if stock_bars and index_bars:
+            is_mock = False
+    if not stock_bars:
+        error = stock_exists(code, request)
+        if error is not None:
+            return error
+        stock_bars = bars_for(code)
+    stock_bars = stock_bars[-count:]
+    idx_map = {b["date"]: b["close"] for b in (index_bars or [])}
+
+    # Align by trading dates; if index missing (offline mock), synthesize steady index curve
+    aligned = []
+    s0 = stock_bars[0]["close"]
+    i0 = None
+    for idx_i, b in enumerate(stock_bars):
+        iv = idx_map.get(b["date"])
+        if iv is None:
+            iv = 3300.0 * (1.0 + 0.0004 * idx_i + 0.006 * (idx_i % 5 - 2) / 2.0)
+        if i0 is None:
+            i0 = iv
+        s_pct = round((b["close"] / s0 - 1.0) * 100, 2)
+        i_pct = round((iv / i0 - 1.0) * 100, 2)
+        aligned.append(dict(date=b["date"], stock_pct=s_pct, index_pct=i_pct, alpha=round(s_pct - i_pct, 2)))
+
+    last = aligned[-1]
+    return {
+        "data": {
+            "code": code,
+            "benchmark_name": idx_name,
+            "period": period,
+            "stock_return": last["stock_pct"],
+            "index_return": last["index_pct"],
+            "alpha": last["alpha"],
+            "series": aligned,
+            "is_mock": is_mock,
+        },
+        "request_id": request.state.request_id,
+        "meta": {"source": "东方财富实时大盘对比" if not is_mock else "模拟大盘对比", "updated_at": live_timestamp() if not is_mock else MOCK_AS_OF, "is_mock": is_mock},
+        "error": None,
+    }
+
+
+def _live_analysis_for(code: str, name: str, bars: list[dict]) -> dict:
+    """Dynamically compute quantitative fusion score (-1..+1) for ANY 6-digit live A-share."""
+    last = bars[-1]
+    ma5 = last.get("ma5") or last["close"]
+    ma20 = last.get("ma20") or last["close"]
+    rsi = last.get("rsi") if last.get("rsi") is not None else 50.0
+    macd_hist = last.get("macd_hist") or 0.0
+    vol_ratio = last.get("vol_ratio") or 1.0
+
+    clamp = lambda x: round(max(-1.0, min(1.0, x)), 4)
+    trend_val = clamp(((ma5 - ma20) / max(0.01, ma20)) * 12.0)
+    macd_val = clamp(macd_hist / max(0.05, last["close"] * 0.015))
+    rsi_val = clamp((rsi - 50.0) / 30.0)
+    vol_val = clamp((vol_ratio - 1.0) * 0.6 * (1.0 if last["close"] >= last["open"] else -1.0))
+
+    factors = [
+        {
+            "key": "trend",
+            "name": "均线趋势强度 (MA5/MA20)",
+            "weight": 0.35,
+            "value": trend_val,
+            "contribution": round(trend_val * 0.35, 4),
+            "reason": f"MA5 ({ma5:.2f}) {'高于' if ma5 >= ma20 else '低于'} MA20 ({ma20:.2f})，短期趋势{'偏强' if ma5 >= ma20 else '承压'}。",
+        },
+        {
+            "key": "macd",
+            "name": "MACD 动能柱",
+            "weight": 0.25,
+            "value": macd_val,
+            "contribution": round(macd_val * 0.25, 4),
+            "reason": f"最新 MACD 柱值 {macd_hist:+.3f}，多空动能{'偏向多头' if macd_hist >= 0 else '偏向空头'}。",
+        },
+        {
+            "key": "rsi",
+            "name": "RSI(14) 强弱动量",
+            "weight": 0.20,
+            "value": rsi_val,
+            "contribution": round(rsi_val * 0.20, 4),
+            "reason": f"RSI(14) 为 {rsi:.1f}，处于{'超买区' if rsi > 70 else '超卖区' if rsi < 30 else '健康中性区'}。",
+        },
+        {
+            "key": "volume",
+            "name": "量价协同 (量比)",
+            "weight": 0.20,
+            "value": vol_val,
+            "contribution": round(vol_val * 0.20, 4),
+            "reason": f"当日成交量为 20 日均量的 {vol_ratio:.2f} 倍{'（触发异常放量信号）' if last.get('vol_surge') else ''}。",
+        },
+    ]
+    total = round(max(-1.0, min(1.0, sum(f["contribution"] for f in factors))), 4)
+    verdict = "偏多" if total >= 0.18 else "偏空" if total <= -0.18 else "中性"
+    risks = []
+    if rsi > 72:
+        risks.append(f"RSI(14) 达 {rsi:.1f}，短线存在技术面超买回调风险。")
+    if last.get("vol_surge"):
+        risks.append(f"最新交易日量比达 {vol_ratio:.2f}x，筹码换手放大，注意日内波动。")
+    if ma5 < ma20:
+        risks.append("MA5 位于 MA20 下方，均线尚未形成明确多头排列。")
+    if not risks:
+        risks.append("技术面暂无极端超买或放量破位信号，仍需关注大盘系统性波动。")
+
+    return {
+        "code": code,
+        "name": name,
+        "score": total,
+        "verdict": verdict,
+        "summary": f"基于 {last['date']} 真实 A 股日线量化特征实算：{name} ({code}) 综合因子得分 {total:+.2f}（{verdict}）。",
+        "factors": factors,
+        "risks": risks,
+        "as_of": last["date"],
+        "data_version": "live-quant-v3",
+        "rule_version": "live-quant-1.0",
+    }
+
+
 @api.get("/api/stocks/{code}/news")
 def news(code: str, request: Request):
     error = stock_exists(code, request)
@@ -282,7 +468,20 @@ def news(code: str, request: Request):
 
 
 @api.get("/api/stocks/{code}/analysis")
-def analysis_preview(code: str, request: Request):
+def analysis_preview(code: str, request: Request, mode: str = "mock"):
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
+    if mode == "live" or code not in STOCKS:
+        live_bars = fetch_live_bars(code, limit=260)
+        if live_bars:
+            info = fetch_live_stock(code)
+            name = (info or {}).get("name") or (STOCKS[code].name if code in STOCKS else f"A股 {code}")
+            return {
+                "data": _live_analysis_for(code, name, live_bars),
+                "request_id": request.state.request_id,
+                "meta": {"source": "实时量化因子引擎", "updated_at": live_timestamp(), "is_mock": False},
+                "error": None,
+            }
     error = stock_exists(code, request)
     return error if error is not None else envelope(request, analysis_for(code))
 

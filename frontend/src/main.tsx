@@ -35,7 +35,10 @@ import {
   signed,
   stamp,
   type Analysis,
+  type BenchmarkData,
+  type CapitalFlowData,
   type CatalogStock,
+  type IntradayData,
   type Meta,
   type News,
   type Quotes,
@@ -45,6 +48,7 @@ import {
 import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { AnimatedNumber } from './components/AnimatedNumber';
 import { BacktestStudio } from './components/BacktestStudio';
+import { CapitalBenchmarkBento } from './components/CapitalBenchmarkBento';
 import { FusionGauge } from './components/FusionGauge';
 import { InvestorTools } from './components/InvestorTools';
 import { KLineChart, type ChartSettings } from './components/KLineChart';
@@ -93,7 +97,7 @@ function saveLocal(key: string, value: unknown) {
 
 function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadSaved('si-theme', 'dark'));
-  const [dataMode, setDataMode] = useState<'mock' | 'live'>(() => loadSaved('si-data-mode', 'mock'));
+  const [dataMode, setDataMode] = useState<'mock' | 'live'>(() => loadSaved('si-data-mode', 'live'));
   const [activeTab, setActiveTab] = useState<TabId>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -101,6 +105,10 @@ function App() {
   const [catalog, setCatalog] = useState<CatalogStock[]>([]);
   const [stock, setStock] = useState<Stock | null>(null);
   const [quotes, setQuotes] = useState<Quotes | null>(null);
+  const [intraday, setIntraday] = useState<IntradayData | null>(null);
+  const [capitalFlow, setCapitalFlow] = useState<CapitalFlowData | null>(null);
+  const [benchmark, setBenchmark] = useState<BenchmarkData | null>(null);
+  const [benchIndex, setBenchIndex] = useState<'sh' | 'hs300' | 'cyb'>('sh');
   const [news, setNews] = useState<News[]>([]);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -113,13 +121,14 @@ function App() {
   const [searchError, setSearchError] = useState('');
   const [watch, setWatch] = useState<string[]>(() => loadSaved('si-watch', ['600519', '300750', '002594', '688981']));
   const [chartSettings, setChartSettings] = useState<ChartSettings>(() =>
-    loadSaved('si-chart-v2', {
+    loadSaved('si-chart-v3', {
       period: '3m',
       type: 'candle',
       ma5: true,
       ma10: false,
       ma20: true,
-      boll: false,
+      boll: true,
+      anomalies: true,
       subPane: 'macd',
     }),
   );
@@ -162,7 +171,7 @@ function App() {
   }, [watch]);
 
   useEffect(() => {
-    saveLocal('si-chart-v2', chartSettings);
+    saveLocal('si-chart-v3', chartSettings);
   }, [chartSettings]);
 
   // Global Cmd/Ctrl+K shortcut & outside click close
@@ -235,19 +244,34 @@ function App() {
         await api(`/api/stocks/${clean}/refresh`, { method: 'POST', signal: ctrl.signal }).catch(() => null);
       }
       const modeParam = modeRef.current;
+      const dailyPeriod = periodRef.current === 'intraday' ? '3m' : periodRef.current;
       const [infoRes, quotesRes] = await Promise.all([
         api<Stock>(`/api/stocks/${clean}?mode=${modeParam}`, { signal: ctrl.signal }),
-        api<Quotes>(`/api/stocks/${clean}/quotes?period=${periodRef.current}&mode=${modeParam}`, { signal: ctrl.signal }),
+        api<Quotes>(`/api/stocks/${clean}/quotes?period=${dailyPeriod}&mode=${modeParam}`, { signal: ctrl.signal }),
       ]);
-      // News and rule analysis are optional for non-catalog live A-shares
-      const [newsRes, analysisRes] = await Promise.all([
+      // News, rule analysis, intraday, capital flow, and benchmark are non-blocking enhancements
+      const [newsRes, analysisRes, intradayRes, flowRes, benchRes] = await Promise.all([
         api<News[]>(`/api/stocks/${clean}/news`, { signal: ctrl.signal }).catch(() => ({ data: [] as News[] })),
-        api<Analysis>(`/api/stocks/${clean}/analysis`, { signal: ctrl.signal }).catch(() => ({ data: null as Analysis | null })),
+        api<Analysis>(`/api/stocks/${clean}/analysis?mode=${modeParam}`, { signal: ctrl.signal }).catch(() => ({
+          data: null as Analysis | null,
+        })),
+        api<IntradayData>(`/api/stocks/${clean}/intraday?mode=${modeParam}`, { signal: ctrl.signal }).catch(() => ({
+          data: null as IntradayData | null,
+        })),
+        api<CapitalFlowData>(`/api/stocks/${clean}/capital-flow?mode=${modeParam}`, { signal: ctrl.signal }).catch(() => ({
+          data: null as CapitalFlowData | null,
+        })),
+        api<BenchmarkData>(`/api/stocks/${clean}/benchmark?period=${dailyPeriod}&mode=${modeParam}&index=${benchIndex}`, {
+          signal: ctrl.signal,
+        }).catch(() => ({ data: null as BenchmarkData | null })),
       ]);
       if (ctrl.signal.aborted) return;
 
       setStock(infoRes.data);
       setQuotes(quotesRes.data);
+      setIntraday(intradayRes.data);
+      setCapitalFlow(flowRes.data);
+      setBenchmark(benchRes.data);
       setNews(newsRes.data);
       setAnalysis(analysisRes.data);
       setMeta(infoRes.meta);
@@ -273,8 +297,22 @@ function App() {
     setChartSettings((s) => ({ ...s, period }));
     setQuoteLoading(true);
     try {
-      const res = await api<Quotes>(`/api/stocks/${stock.code}/quotes?period=${period}&mode=${modeRef.current}`, { signal: ctrl.signal });
-      if (!ctrl.signal.aborted) setQuotes(res.data);
+      const modeParam = modeRef.current;
+      if (period === 'intraday') {
+        const res = await api<IntradayData>(`/api/stocks/${stock.code}/intraday?mode=${modeParam}`, { signal: ctrl.signal });
+        if (!ctrl.signal.aborted) setIntraday(res.data);
+      } else {
+        const [qRes, bRes] = await Promise.all([
+          api<Quotes>(`/api/stocks/${stock.code}/quotes?period=${period}&mode=${modeParam}`, { signal: ctrl.signal }),
+          api<BenchmarkData>(`/api/stocks/${stock.code}/benchmark?period=${period}&mode=${modeParam}&index=${benchIndex}`, {
+            signal: ctrl.signal,
+          }).catch(() => ({ data: null as BenchmarkData | null })),
+        ]);
+        if (!ctrl.signal.aborted) {
+          setQuotes(qRes.data);
+          if (bRes.data) setBenchmark(bRes.data);
+        }
+      }
     } catch (err) {
       if (!ctrl.signal.aborted) notify(err instanceof Error ? err.message : '周期切换失败');
     } finally {
@@ -613,7 +651,7 @@ function App() {
                               <span className="mono">{item.code}</span>
                             </div>
                             <div className="dropdown-item-sub">
-                              {item.industry} · {item.market}
+                              {item.industry} / {item.market}
                             </div>
                           </div>
                           <Sparkline data={item.sparkline} positive={itemUp} width={52} height={22} />
@@ -754,13 +792,11 @@ function App() {
                   <div className="hero-title-row">
                     <h1>{stock.name}</h1>
                     <span className="code-badge mono">{stock.code}</span>
-                    <span className="exchange-badge">{stock.code.startsWith('6') ? 'SSE · 沪市' : 'SZSE · 深市'}</span>
+                    <span className="exchange-badge">{stock.code.startsWith('6') ? 'SSE 沪市' : 'SZSE 深市'}</span>
                   </div>
                   <div className="hero-meta-line">
                     <span>{stock.industry}板块</span>
-                    <span>·</span>
                     <span>{stock.market}</span>
-                    <span>·</span>
                     <span className="mono">
                       {meta?.is_mock === false ? '实时更新' : '模拟快照'} {meta ? stamp(meta.updated_at) : '—'}
                     </span>
@@ -835,13 +871,14 @@ function App() {
             </section>
           )}
 
-          {/* View 1: Overview — Pixel-Aligned 2-Row Bento Grid */}
+          {/* View 1: Overview — Pixel-Aligned Bento Grid */}
           {stock && activeTab === 'overview' && (
             <div className="bento-stack">
               <section className="bento-main bento-equal-row">
                 {quotes && (
                   <KLineChart
                     quotes={quotes}
+                    intraday={intraday}
                     settings={chartSettings}
                     onChange={(patch) => setChartSettings((s) => ({ ...s, ...patch }))}
                     onPeriodChange={(p) => void changePeriod(p)}
@@ -928,6 +965,23 @@ function App() {
                   </div>
                 </article>
               </section>
+
+              <CapitalBenchmarkBento
+                capitalFlow={capitalFlow}
+                benchmark={benchmark}
+                stockName={stock.name}
+                theme={theme}
+                benchIndex={benchIndex}
+                onBenchIndexChange={(nextIdx) => {
+                  setBenchIndex(nextIdx);
+                  const dailyPeriod = chartSettings.period === 'intraday' ? '3m' : chartSettings.period;
+                  api<BenchmarkData>(
+                    `/api/stocks/${stock.code}/benchmark?period=${dailyPeriod}&mode=${modeRef.current}&index=${nextIdx}`,
+                  )
+                    .then((r) => setBenchmark(r.data))
+                    .catch(() => null);
+                }}
+              />
             </div>
           )}
 

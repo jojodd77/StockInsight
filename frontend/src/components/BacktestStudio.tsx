@@ -85,7 +85,7 @@ export function BacktestStudio({
               <TrendingUp size={17} style={{ color: 'var(--accent)' }} />
               策略参数配置
             </h2>
-            <p>MA5 / MA20 均线趋势 · 因果次日开盘撮合</p>
+            <p>MA5 / MA20 均线趋势，因果次日开盘撮合</p>
           </div>
         </div>
 
@@ -199,7 +199,7 @@ export function BacktestStudio({
         {!result ? (
           <article className="glass-card card-pad" style={{ textAlign: 'center', padding: '56px 24px' }}>
             <TrendingUp size={34} style={{ color: 'var(--accent)', marginBottom: 12 }} />
-            <h2 style={{ margin: '0 0 8px', fontSize: 19 }}>准备就绪 · 一键验证均线策略</h2>
+            <h2 style={{ margin: '0 0 8px', fontSize: 19 }}>准备就绪，一键验证均线策略</h2>
             <p style={{ margin: '0 auto 20px', maxWidth: 420, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
               配置左侧资金与止盈止损参数，点击「运行模拟策略回测」，后端将实时计算净值曲线、最大回撤、胜率及逐笔成交明细。
             </p>

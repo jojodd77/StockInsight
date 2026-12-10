@@ -34,16 +34,22 @@ def bars_for(code: str) -> list[dict]:
     values[-2:] = [stock.previous_close, stock.price]
     bars = []
     closes = []
+    volumes = []
     ema12 = None
     ema26 = None
     dea = None
+    is_20_board = code.startswith(('300', '301', '688', '689'))
+    limit_thresh = 0.195 if is_20_board else 0.097
     for i, (day, close) in enumerate(zip(dates, values)):
         previous = values[i - 1] if i else close
         op = round(previous * (1 + rng.uniform(-.006, .006)), 2)
         close = round(close, 2)
         hi = round(max(op, close) * (1 + rng.uniform(.001, .014)), 2)
         low = round(min(op, close) * (1 - rng.uniform(.001, .014)), 2)
+        vol = rng.randint(20000, 120000)
+        prev_c = closes[-1] if closes else op
         closes.append(close)
+        volumes.append(vol)
         window = closes[-20:]
         ma5 = round(statistics.mean(closes[-5:]), 4) if i >= 4 else None
         ma10 = round(statistics.mean(closes[-10:]), 4) if i >= 9 else None
@@ -57,13 +63,65 @@ def bars_for(code: str) -> list[dict]:
         dif = ema12 - ema26
         dea = dif if dea is None else dea * 8 / 10 + dif * 2 / 10
         hist = 2 * (dif - dea)
+        pct_change = (close / prev_c - 1.0) if prev_c > 0 else 0.0
+        vol_ma20 = statistics.mean(volumes[-20:]) if len(volumes) >= 5 else max(vol, 1)
+        vol_ratio = vol / max(vol_ma20, 1.0)
+        vol_surge = i >= 10 and vol_ratio >= 1.65
+        limit_flag = 'UP' if (i >= 1 and pct_change >= limit_thresh) else 'DOWN' if (i >= 1 and pct_change <= -limit_thresh) else None
         bars.append(dict(date=day, open=op, high=hi, low=low, close=close,
-                         volume=rng.randint(20000, 120000), ma5=ma5, ma10=ma10, ma20=ma20,
+                         volume=vol, ma5=ma5, ma10=ma10, ma20=ma20,
                          boll_upper=round(ma20 + 2 * sd, 4) if sd is not None else None,
                          boll_lower=round(ma20 - 2 * sd, 4) if sd is not None else None,
                          rsi=round(rsi, 2) if rsi is not None else None,
-                         macd_dif=round(dif, 4), macd_dea=round(dea, 4), macd_hist=round(hist, 4)))
+                         macd_dif=round(dif, 4), macd_dea=round(dea, 4), macd_hist=round(hist, 4),
+                         pct_change=round(pct_change * 100, 2), vol_ratio=round(vol_ratio, 2),
+                         vol_surge=vol_surge, limit_flag=limit_flag))
     return bars
+
+
+def mock_intraday_for(code: str) -> dict:
+    stock = STOCKS[code]
+    rng = random.Random(int(code) + 99)
+    points = []
+    cur = stock.previous_close * (1 + rng.uniform(-0.005, 0.005))
+    cum_amt = 0.0
+    cum_vol = 0
+    # 09:30-11:30 (121 mins) + 13:00-15:00 (120 mins) -> sample every 2 mins (~120 pts)
+    slots = []
+    for h, m_start, m_end in ((9, 30, 60), (10, 0, 60), (11, 0, 31), (13, 0, 60), (14, 0, 60)):
+        for m in range(m_start, m_end, 2):
+            slots.append(f"{h:02d}:{m:02d}")
+    slots.append("15:00")
+    target = stock.price
+    total = len(slots)
+    for idx, t in enumerate(slots):
+        drift = (target - cur) / max(1, total - idx)
+        cur = max(0.01, cur + drift + stock.previous_close * rng.uniform(-0.0018, 0.0018))
+        if idx == total - 1:
+            cur = target
+        vol = rng.randint(120, 980)
+        cum_amt += cur * vol
+        cum_vol += vol
+        points.append(dict(time=t, datetime=f"{MOCK_AS_OF[:10]} {t}", price=round(cur, 2),
+                           avg=round(cum_amt / cum_vol, 2), volume=vol))
+    return dict(code=code, name=stock.name, pre_close=stock.previous_close, points=points, is_mock=True)
+
+
+def mock_capital_flow_for(code: str, limit: int = 10) -> list[dict]:
+    bars = bars_for(code)[-limit:]
+    rng = random.Random(int(code) + 777)
+    rows = []
+    for b in bars:
+        direction = 1 if b['close'] >= b['open'] else -1
+        super_net = round(direction * rng.uniform(800, 9500) + rng.uniform(-1500, 1500), 2)
+        large_net = round(direction * rng.uniform(500, 6800) + rng.uniform(-1200, 1200), 2)
+        main_net = round(super_net + large_net, 2)
+        medium_net = round(-main_net * rng.uniform(0.2, 0.55), 2)
+        small_net = round(-(main_net + medium_net), 2)
+        rows.append(dict(date=b['date'], main_net=main_net, super_net=super_net, large_net=large_net,
+                         medium_net=medium_net, small_net=small_net,
+                         main_ratio=round(rng.uniform(1.5, 14.5) * (1 if main_net >= 0 else -1), 2)))
+    return rows
 
 
 def news_for(code: str) -> list[dict]:
