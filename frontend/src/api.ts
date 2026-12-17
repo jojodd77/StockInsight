@@ -94,6 +94,151 @@ export type BenchmarkData = {
   is_mock: boolean;
 };
 
+export type AlignedNewsItem = {
+  evidence_id: string;
+  title: string;
+  source: string;
+  published_at: string;
+  delta_hours: number;
+  decay_w: number;
+  event: string;
+  event_label: string;
+  polarity_score: number;
+  impact_intensity: number;
+  half_life_bars: number;
+  url: string;
+};
+
+export type MultimodalFusionData = {
+  code: string;
+  name: string;
+  is_mock: boolean;
+  forecast_headline: {
+    verdict: string;
+    tone: 'up' | 'down';
+    combined_up_prob_pct: number;
+    current_price: number;
+    ml_5d_price: number;
+    ml_5d_ret_pct: number;
+    path_10d_median_price: number;
+    path_10d_low_price: number;
+    path_10d_high_price: number;
+    plain_reason: string;
+  };
+  ml_model: {
+    model_name: string;
+    horizon_days: number;
+    train_samples: number;
+    l2_alpha: number;
+    pred_up_prob_pct: number;
+    pred_ret_pct: number;
+    pred_target_price: number;
+    pred_direction: string;
+    feature_weights: {
+      name: string;
+      modality: '场内' | '场外';
+      weight: number;
+      importance_pct: number;
+    }[];
+  };
+  alignment: {
+    anchor_time: string;
+    anchor_date: string;
+    assertion_passed: boolean;
+    assertion_rule: string;
+    aligned_news_count: number;
+    excluded_future_count: number;
+    hist_bars_used: number;
+    decay_lambda: number;
+  };
+  external_features: {
+    S_ext: number;
+    I_ext: number;
+    D_ext: number;
+    bull_news_ratio: number;
+    news_count: number;
+  };
+  market_paths: {
+    anchor_price: number;
+    horizon: number;
+    n_paths: number;
+    hist_dates: string[];
+    hist_closes: number[];
+    future_labels: string[];
+    paths: number[][];
+    median_path: number[];
+    q05_path: number[];
+    q25_path: number[];
+    q75_path: number[];
+    q95_path: number[];
+    stats: {
+      mu_ret: number;
+      mu_ret_pct: number;
+      sigma_vol: number;
+      sigma_vol_pct: number;
+      p_up_kit: number;
+      p_up_kit_pct: number;
+      q05_pct: number;
+      q25_pct: number;
+      q50_pct: number;
+      q75_pct: number;
+      q95_pct: number;
+      q05_price: number;
+      q25_price: number;
+      q75_price: number;
+      q95_price: number;
+    };
+  };
+  fusion_score: {
+    Z_in: number;
+    Z_ext: number;
+    vol_gate: number;
+    P_fusion: number;
+    P_fusion_pct: number;
+    CSI: number;
+    csi_zone: string;
+    formula: string;
+  };
+  quadrant: {
+    id: 'I' | 'II' | 'III' | 'IV';
+    title: string;
+    action: string;
+    tone: string;
+  };
+  debate: {
+    shared_evidence_count: number;
+    bull: { role: string; stance: string; evidence_ids: string[]; arguments: string[] };
+    bear: { role: string; stance: string; evidence_ids: string[]; arguments: string[] };
+    judge: { role: string; bull_weight: number; bear_weight: number; verdict: string; conditions: string[] };
+  };
+  causal_graph: {
+    categories: string[];
+    nodes: { id: string; name: string; detail: string; category: number; polarity: number; value: number }[];
+    links: { source: string; target: string; lag_hours: number; intensity: number; hit_rate: number; label: string }[];
+    note: string;
+  };
+  ablation: {
+    folds: {
+      fold: string;
+      train_range: string;
+      val_range: string;
+      samples: number;
+      news_only: number;
+      market_only: number;
+      fusion: number;
+    }[];
+    summary: { news_only: number; market_only: number; fusion: number };
+    gain_vs_market: number;
+    gain_vs_news: number;
+  };
+  aligned_news: AlignedNewsItem[];
+  report: {
+    summary: string;
+    engine: string;
+    disclaimer: string;
+  };
+};
+
 export type Quotes = {
   code: string;
   bars: Bar[];

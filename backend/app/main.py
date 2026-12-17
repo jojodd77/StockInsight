@@ -28,6 +28,7 @@ from db import (
     upsert_subscription,
 )
 from .provider import STOCKS
+from .fusion_engine import run_multimodal_fusion
 from .live_market import (
     fetch_live_bars,
     fetch_live_capital_flow,
@@ -490,6 +491,73 @@ def analysis_preview(code: str, request: Request, mode: str = "mock"):
 def create_analysis(code: str, request: Request):
     error = stock_exists(code, request)
     return error if error is not None else envelope(request, save_record(code, 'analysis', analysis_for(code), now()))
+
+
+@api.get("/api/stocks/{code}/fusion")
+def multimodal_fusion(
+    code: str,
+    request: Request,
+    mode: str = "live",
+    anchor_time: str | None = None,
+    refresh_news: bool = False,
+):
+    """Step 4 Path-1: Cross-Modal Temporal Alignment & Decision-Level Late Fusion."""
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
+
+    bars = None
+    stock_name = STOCKS[code].name if code in STOCKS else f"A股 {code}"
+    is_mock = True
+
+    if mode == "live":
+        live_bars = fetch_live_bars(code, limit=260)
+        if live_bars:
+            bars = live_bars
+            is_mock = False
+            info = fetch_live_stock(code)
+            if info and info.get("name"):
+                stock_name = info["name"]
+
+    if not bars:
+        error = stock_exists(code, request)
+        if error is not None:
+            return error
+        bars = bars_for(code)
+
+    # Gather off-market intelligence strictly from Stage 2 SQLite DB (auto-fetch EastMoney+CNINFO if empty in live mode)
+    intel_rows = query_intel(query=code, limit=30).get("items", [])
+    if (len(intel_rows) < 3 or refresh_news) and mode == "live":
+        try:
+            fetch_and_store_intel(code, sources=["eastmoney_news", "cninfo_ann"], limit=10)
+            intel_rows = query_intel(query=code, limit=30).get("items", [])
+        except Exception:
+            pass
+
+    if not intel_rows and code in STOCKS:
+        intel_rows = news_for(code)
+
+    payload = run_multimodal_fusion(
+        code=code,
+        name=stock_name,
+        bars=bars,
+        raw_news=intel_rows,
+        anchor_time=anchor_time,
+        llm_api_key=request.headers.get("x-llm-api-key"),
+        llm_base_url=request.headers.get("x-llm-base-url"),
+        llm_model=request.headers.get("x-llm-model"),
+    )
+    payload["is_mock"] = is_mock
+
+    return {
+        "data": payload,
+        "request_id": request.state.request_id,
+        "meta": {
+            "source": "Step 4 跨模态融合引擎（场内实算 + 场外情报对齐）" if not is_mock else "Step 4 跨模态融合引擎（模拟行情）",
+            "updated_at": live_timestamp() if not is_mock else MOCK_AS_OF,
+            "is_mock": is_mock,
+        },
+        "error": None,
+    }
 
 
 @api.post("/api/stocks/{code}/refresh")

@@ -55,6 +55,7 @@ import { KLineChart, type ChartSettings } from './components/KLineChart';
 import { MarketDepthBento } from './components/MarketDepthBento';
 import { MarketHeatmap } from './components/MarketHeatmap';
 import { Modal } from './components/Modal';
+import { MultimodalFusionStudio } from './components/MultimodalFusionStudio';
 import { NewsFeed } from './components/NewsFeed';
 import { PortfolioView } from './components/PortfolioView';
 import { ScreenerView } from './components/ScreenerView';
@@ -66,11 +67,11 @@ type TabId = 'overview' | 'heatmap' | 'screener' | 'compare' | 'portfolio' | 'in
 
 const RESEARCH_NAV = [
   { id: 'overview' as const, label: '全景行情', icon: CandlestickChart },
+  { id: 'insight' as const, label: '智能研判', icon: Sparkles, badge: 'AI' },
   { id: 'news' as const, label: '市场情报', icon: Newspaper, badge: 'LIVE' },
   { id: 'heatmap' as const, label: '市场热力图', icon: Flame, badge: 'HOT' },
-  { id: 'screener' as const, label: '选股雷达', icon: Radar, badge: 'NEW' },
+  { id: 'screener' as const, label: '选股雷达', icon: Radar },
   { id: 'compare' as const, label: '多股对比', icon: GitCompareArrows },
-  { id: 'insight' as const, label: '智能研判', icon: Sparkles },
 ];
 
 const TOOLS_NAV = [
@@ -1017,80 +1018,15 @@ function App() {
             />
           )}
 
-          {/* View 4: Deep Analysis */}
-          {stock && activeTab === 'insight' && analysis && (
-            <section className="bento-main bento-equal-row">
-              <FusionGauge analysis={analysis} />
-              <div className="bento-stack">
-                <article className="glass-card card-pad">
-                  <div className="card-header">
-                    <div className="card-title-group">
-                      <h2>评分计算公式与持久化</h2>
-                      <p>规则版本 {analysis.rule_version}</p>
-                    </div>
-                  </div>
-                  <div
-                    className="mono"
-                    style={{
-                      padding: '14px 16px',
-                      borderRadius: 14,
-                      background: 'var(--bg-glass-subtle)',
-                      border: '1px solid var(--border-glass)',
-                      fontSize: 13.5,
-                      marginBottom: 16,
-                    }}
-                  >
-                    S = 0.4 × T + 0.4 × P + 0.2 × V ={' '}
-                    <strong style={{ color: 'var(--accent)', fontSize: 16 }}>{signed(analysis.score)}</strong>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                    <button
-                      type="button"
-                      className="glass-btn primary"
-                      disabled={savingReport}
-                      onClick={() => void handleSaveReport()}
-                    >
-                      <FileText size={15} />
-                      {savingReport ? '正在保存…' : '保存报告到后端数据库'}
-                    </button>
-                    <button
-                      type="button"
-                      className="glass-btn"
-                      onClick={() => download(`${stock.code}-analysis.json`, analysis)}
-                    >
-                      <Download size={15} /> 导出 JSON 报告
-                    </button>
-                  </div>
-                </article>
-
-                <article className="glass-card card-pad">
-                  <div className="card-header">
-                    <div className="card-title-group">
-                      <h2>
-                        <ShieldCheck size={17} style={{ color: 'var(--accent)' }} />
-                        风险提示与数据边界
-                      </h2>
-                    </div>
-                  </div>
-                  <ul
-                    style={{
-                      margin: 0,
-                      paddingLeft: 18,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                      fontSize: 13,
-                      color: 'var(--text-secondary)',
-                      lineHeight: 1.6,
-                    }}
-                  >
-                    {analysis.risks.map((risk) => (
-                      <li key={risk}>{risk}</li>
-                    ))}
-                  </ul>
-                </article>
-              </div>
-            </section>
+          {/* View 4: Step 4 Cross-Modal Fusion Studio */}
+          {stock && activeTab === 'insight' && (
+            <MultimodalFusionStudio
+              stock={stock}
+              bars={quotes?.bars ?? []}
+              dataMode={dataMode}
+              theme={theme}
+              onNotify={notify}
+            />
           )}
 
           {/* View 5: Strategy Backtest Studio */}
