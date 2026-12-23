@@ -6,6 +6,8 @@
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --bg-canvas: #060911;
   --bg-elevated: rgba(18, 24, 38, 0.56);
   --bg-glass: rgba(20, 27, 45, 0.52);
@@ -135,9 +137,10 @@
 }
 
 html {
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   scroll-behavior: smooth;
 }
 
@@ -164,8 +167,64 @@ button {
 
 .mono,
 .tabular {
-  font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* Global Icon & Typography Unification across all tabs */
+.lucide {
+  stroke-width: 1.9;
+  flex-shrink: 0;
+}
+
+.card-header h2 {
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.card-header h2 svg.lucide {
+  width: 16px;
+  height: 16px;
+}
+
+.card-header p {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.glass-btn {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: 0.005em;
+}
+
+.glass-btn svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-nav-btn {
+  font-family: var(--font-sans);
+  font-weight: 600;
+}
+
+.sidebar-nav-btn svg.lucide {
+  width: 16px;
+  height: 16px;
+}
+
+.tag-chip {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.tag-chip.mono {
+  font-family: var(--font-mono);
 }
 
 /* ==========================================================================

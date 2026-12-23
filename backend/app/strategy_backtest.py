@@ -1,0 +1,604 @@
+"""Step 5: Walk-Forward Out-of-Sample Multimodal Causal Backtest Engine.
+
+100% unified with Step 4 (`fusion_engine.py`) — Single Source of Truth:
+1. Uses the EXACT same `compute_causal_news_series` (strictly pub_time <= date[t] 15:00;
+   sets S_ext=0.0 honestly when no historical DB news exists — never fabricates a proxy!).
+2. Uses the EXACT same `_simulate_kit_paths` + `compute_late_fusion_score` for daily CSI[t].
+3. Performs genuine Walk-Forward (expanding-window out-of-sample) training of Step 4's
+   Ridge + L2 Logistic ML model (`fit_and_predict_ml_at_index`) with strict causal label bound
+   `i + 5 <= t` so zero future bars or labels ever leak.
+4. Executes trades strictly at next trading day open (`open[t+1]`, `assert date > signal_date`),
+   respecting A-share 100-share lots, T+1 sell constraint, commission, stamp duty, and slippage.
+5. Tracks BOTH percentage returns (%) AND exact CNY account equity curves (¥) against
+   real CSI 300 (沪深300) and Buy-and-Hold, plus Win Rate, Profit/Loss Ratio, Max Drawdown & Sharpe.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import statistics
+
+from .fusion_engine import (
+    _simulate_kit_paths,
+    compute_causal_news_series,
+    compute_late_fusion_score,
+    fit_and_predict_ml_at_index,
+)
+
+
+def run_multimodal_backtest(
+    code: str,
+    name: str,
+    bars: list[dict],
+    raw_news: list[dict],
+    hs300_bars: list[dict] | None,
+    params: dict,
+    is_mock: bool = False,
+) -> dict:
+    """Execute true Walk-Forward out-of-sample backtest using Step 4's unified fusion & ML engine."""
+    if len(bars) < 25:
+        raise ValueError("历史行情数据不足 25 个交易日，无法完成有效回测。")
+
+    # 1. Parse and sanitize user parameters
+    capital = max(10000.0, float(params.get("capital", 500000)))
+    position_ratio = max(0.1, min(1.0, float(params.get("position", 0.8))))
+    position_mode = str(params.get("position_mode") or "fixed").strip().lower()
+    if position_mode not in ("fixed", "vol_target"):
+        position_mode = "fixed"
+    stop_loss = max(0.01, min(0.5, float(params.get("stop_loss", 0.08))))
+    take_profit = max(0.02, min(2.0, float(params.get("take_profit", 0.18))))
+    buy_csi_th = max(35.0, min(85.0, float(params.get("buy_csi_threshold", 55.0))))
+    sell_csi_th = max(15.0, min(65.0, float(params.get("sell_csi_threshold", 45.0))))
+    if sell_csi_th >= buy_csi_th:
+        sell_csi_th = max(15.0, buy_csi_th - 5.0)
+    fee_bps = max(0.0, min(100.0, float(params.get("fee_bps", 3.0))))
+    slippage_bps = max(0.0, min(100.0, float(params.get("slippage_bps", 5.0))))
+    fee_rate = fee_bps / 10000.0
+    slip_rate = slippage_bps / 10000.0
+
+    # 2. Strictly validate & resolve user-selected evaluation window (NEVER silently shift dates!)
+    req_start = str(params.get("start") or "").strip()
+    req_end = str(params.get("end") or "").strip()
+
+    if req_start and req_end and req_start > req_end:
+        raise ValueError(f"开始日期（{req_start}）不能晚于结束日期（{req_end}），请修正回测区间。")
+
+    all_dates = [b["date"] for b in bars]
+    if not req_start:
+        start_idx = max(25, len(bars) - 120)
+    else:
+        matched_start = next((i for i, d in enumerate(all_dates) if d >= req_start), None)
+        if matched_start is None:
+            raise ValueError(f"开始日期（{req_start}）晚于最新可用行情日期（{all_dates[-1]}），无交易日可回测。")
+        start_idx = matched_start
+
+    if not req_end:
+        end_idx = len(bars) - 1
+    else:
+        matched_end = next((i for i in range(len(all_dates) - 1, -1, -1) if all_dates[i] <= req_end), None)
+        if matched_end is None:
+            raise ValueError(f"结束日期（{req_end}）早于最早可用行情日期（{all_dates[0]}），无交易日可回测。")
+        end_idx = matched_end
+
+    if end_idx < start_idx or (end_idx - start_idx + 1) < 2:
+        raise ValueError("所选回测区间内有效交易日不足 2 天，请适当放宽起止日期。")
+
+    # 3. Strictly causal real news alignment across bars[0..end_idx]
+    bars_slice = bars[: end_idx + 1]
+    news_series = compute_causal_news_series(bars_slice, raw_news, decay_lambda=0.012, lookback_days=14)
+
+    # 4. Align real CSI 300 benchmark strictly by exact trading dates:
+    #    - Missing days stay None (line breaks cleanly; NEVER flat-line or fabricate!)
+    #    - Reporting period return & excess requires valid start + valid end + >=80% coverage!
+    hs300_map = {b["date"]: b["close"] for b in (hs300_bars or [])}
+    eval_bars = bars[start_idx : end_idx + 1]
+    hs300_base = hs300_map.get(eval_bars[0]["date"])
+    matched_hs_days = sum(1 for b in eval_bars if b["date"] in hs300_map)
+    has_real_hs300 = (
+        (hs300_base is not None)
+        and (eval_bars[-1]["date"] in hs300_map)
+        and (matched_hs_days / max(1, len(eval_bars)) >= 0.8)
+    )
+
+    # 5. Walk-Forward Out-of-Sample Daily Prediction using Step 4's EXACT Fusion + ML Engine
+    daily_signals: dict[int, dict] = {}
+    cached_ml_model: dict | None = None
+    retrain_interval = 10
+    walkforward_retrains = 0
+    news_coverage_days = 0
+
+    for t in range(start_idx, end_idx + 1):
+        bar = bars[t]
+        u_t = news_series[t]
+        if u_t["news_count"] > 0:
+            news_coverage_days += 1
+
+        # Exact Step 4 16-path distribution & late fusion CSI (using ONLY bars[0..t])
+        anchor_str = f"{bar['date']} 15:00"
+        mp = _simulate_kit_paths(code, bars[: t + 1], anchor_str, n_paths=16, horizon=10)
+        fs = compute_late_fusion_score(mp["stats"], u_t, horizon=10)
+
+        # True Walk-Forward ML retrain every 10 trading days AND on final day end_idx
+        should_retrain = (cached_ml_model is None) or ((t - start_idx) % retrain_interval == 0) or (t == end_idx)
+        ml_pred, cached_ml_model = fit_and_predict_ml_at_index(
+            bars_slice,
+            news_series,
+            target_idx=t,
+            horizon=5,
+            cached_model=None if should_retrain else cached_ml_model,
+        )
+        if should_retrain and cached_ml_model.get("ready"):
+            walkforward_retrains += 1
+
+        ml_trained = bool(ml_pred.get("model_trained")) and (ml_pred.get("pred_up_prob_pct") is not None)
+        combined_prob = (
+            round(0.5 * fs["P_fusion_pct"] + 0.5 * ml_pred["pred_up_prob_pct"], 1)
+            if ml_trained
+            else fs["P_fusion_pct"]
+        )
+        c = float(bar["close"])
+        ma5 = float(bar.get("ma5") or c)
+        ma20 = float(bar.get("ma20") or c)
+        macd = float(bar.get("macd_hist") or 0.0)
+        rsi = float(bar.get("rsi") if bar.get("rsi") is not None else 50.0)
+
+        sigma_vol = float(mp["stats"]["sigma_vol"])
+        eff_pos_ratio = (
+            round(min(position_ratio, max(0.20, position_ratio * (0.018 / max(0.012, sigma_vol)))), 2)
+            if position_mode == "vol_target"
+            else position_ratio
+        )
+
+        daily_signals[t] = {
+            "csi": fs["CSI"],
+            "p_fusion_pct": fs["P_fusion_pct"],
+            "z_in": fs["Z_in"],
+            "z_ext": fs["Z_ext"],
+            "vol_gate": fs["vol_gate"],
+            "sigma_vol": round(sigma_vol, 4),
+            "eff_pos_ratio": eff_pos_ratio,
+            "ml_trained": ml_trained,
+            "ml_prob_pct": ml_pred["pred_up_prob_pct"] if ml_trained else None,
+            "ml_ret_pct": ml_pred["pred_ret_pct"] if ml_trained else None,
+            "signal_source": "模型融合信号" if ml_trained else "规则信号（ML未训练）",
+            "combined_prob_pct": combined_prob,
+            "s_ext": u_t["S_ext"],
+            "news_count": u_t["news_count"],
+            "news_status": u_t["news_status"],
+            "ma5": round(ma5, 2),
+            "ma20": round(ma20, 2),
+            "macd": round(macd, 3),
+            "rsi": round(rsi, 1),
+        }
+
+    # 6. Causal Event-Driven Simulation Loop (Signal on day t close -> Fill at open[t+1])
+    cash = capital
+    shares = 0
+    entry_price = 0.0
+    entry_fee = 0.0
+    entry_date = ""
+    pending_order: dict | None = None
+
+    trades: list[dict] = []
+    equity_curve: list[dict] = []
+    peak_equity = capital
+    max_dd = 0.0
+    total_fees = 0.0
+    commission_total = 0.0
+    stamp_duty_total = 0.0
+    bh_base = bars[start_idx]["close"]
+    last_hs300_val = hs300_base if has_real_hs300 else None
+
+    for t in range(start_idx, end_idx + 1):
+        bar = bars[t]
+        sig = daily_signals[t]
+        executed_today: str | None = None
+        exec_reason = ""
+
+        # Step A: Execute previous day's scheduled order strictly at TODAY'S OPEN
+        if pending_order is not None:
+            assert bar["date"] > pending_order["signal_date"], "Causal violation: fill date must be > signal date!"
+            op = float(bar["open"])
+            if pending_order["action"] == "BUY" and shares == 0:
+                fill_price = round(op * (1.0 + slip_rate), 2)
+                ord_pos = float(pending_order.get("pos_ratio", position_ratio))
+                budget = cash * ord_pos
+                lots = int(budget // (fill_price * 100.0 * (1.0 + fee_rate)))
+                qty = lots * 100
+                if qty >= 100:
+                    gross = qty * fill_price
+                    fee = round(gross * fee_rate, 2)
+                    cash -= gross + fee
+                    total_fees += fee
+                    commission_total += fee
+                    shares = qty
+                    entry_price = fill_price
+                    entry_fee = fee
+                    entry_date = bar["date"]
+                    executed_today = "买入"
+                    exec_reason = pending_order["reason"]
+                    trades.append({
+                        "action": "BUY",
+                        "action_label": "买入",
+                        "signal_date": pending_order["signal_date"],
+                        "date": bar["date"],
+                        "price": round(fill_price, 2),
+                        "quantity": qty,
+                        "fee": fee,
+                        "pnl": None,
+                        "pnl_pct": None,
+                        "csi": pending_order["csi"],
+                        "s_ext": pending_order["s_ext"],
+                        "ml_prob_pct": pending_order["ml_prob_pct"],
+                        "news_status": pending_order["news_status"],
+                        "reason": pending_order["reason"],
+                    })
+            elif pending_order["action"] == "SELL" and shares > 0 and bar["date"] > entry_date:
+                fill_price = round(op * (1.0 - slip_rate), 2)
+                gross = shares * fill_price
+                # A-share stamp duty (0.05% on sell) + commission
+                comm = round(gross * fee_rate, 2)
+                stamp = round(gross * 0.0005, 2)
+                fee = round(comm + stamp, 2)
+                # Deduct BOTH buy commission (entry_fee) AND sell fee for exact round-trip PnL
+                round_trip_fee = round(entry_fee + fee, 2)
+                pnl = round((fill_price - entry_price) * shares - round_trip_fee, 2)
+                cost_basis = entry_price * shares + entry_fee
+                pnl_pct = round((pnl / max(0.01, cost_basis)) * 100, 2)
+                cash += gross - fee
+                total_fees += fee
+                commission_total += comm
+                stamp_duty_total += stamp
+                qty_sold = shares
+                buy_fee_paid = entry_fee
+                shares = 0
+                entry_price = 0.0
+                entry_fee = 0.0
+                entry_date = ""
+                executed_today = "卖出"
+                exec_reason = pending_order["reason"]
+                trades.append({
+                    "action": "SELL",
+                    "action_label": "卖出",
+                    "signal_date": pending_order["signal_date"],
+                    "date": bar["date"],
+                    "price": round(fill_price, 2),
+                    "quantity": qty_sold,
+                    "fee": fee,
+                    "buy_fee": buy_fee_paid,
+                    "round_trip_fee": round_trip_fee,
+                    "pnl": pnl,
+                    "pnl_pct": pnl_pct,
+                    "csi": pending_order["csi"],
+                    "s_ext": pending_order["s_ext"],
+                    "ml_prob_pct": pending_order["ml_prob_pct"],
+                    "news_status": pending_order["news_status"],
+                    "reason": pending_order["reason"],
+                })
+            pending_order = None
+
+        # Step B: Mark-to-market equity at close of day t (exact CNY & NAV)
+        equity_val = cash + shares * float(bar["close"])
+        if equity_val > peak_equity:
+            peak_equity = equity_val
+        dd_pct = round((equity_val / peak_equity - 1.0) * 100, 2)
+        if dd_pct < max_dd:
+            max_dd = dd_pct
+
+        bh_nav = round(float(bar["close"]) / max(0.01, bh_base), 4)
+        hs_c = hs300_map.get(bar["date"])
+        if has_real_hs300 and hs300_base is not None and hs_c is not None:
+            hs_nav: float | None = round(hs_c / max(0.01, hs300_base), 4)
+        else:
+            hs_nav = None
+
+        strat_nav = round(equity_val / capital, 4)
+        pos_pct = round((shares * float(bar["close"]) / max(1.0, equity_val)) * 100, 1)
+
+        # Step C: Unified Step 4/5 Multimodal Trading Decision at close of day t
+        csi = sig["csi"]
+        s_ext = sig["s_ext"]
+        ml_trained_t = sig["ml_trained"]
+        ml_prob = sig["ml_prob_pct"]
+        comb_prob = sig["combined_prob_pct"]
+        sig_src = sig["signal_source"]
+        ml_note = f"样本外 ML 上涨概率 {ml_prob:.1f}%（综合 {comb_prob:.1f}%）" if (ml_trained_t and ml_prob is not None) else "规则信号（ML未训练）"
+        news_cnt = sig["news_count"]
+        news_tag = (
+            f"对齐 {news_cnt} 条市场新闻（舆情 {s_ext:+.2f}）"
+            if news_cnt > 0
+            else "该日无历史新闻（纯技术面决策）"
+        )
+        ma_bull = sig["ma5"] >= sig["ma20"]
+        macd_bull = sig["macd"] >= 0
+
+        day_decision = "观望"
+        day_reason = ""
+
+        if shares == 0:
+            if csi >= buy_csi_th and (comb_prob >= 52.0 or ma_bull or macd_bull):
+                eff_pos = sig["eff_pos_ratio"]
+                pos_note = (
+                    f"波动率动态仓位 {int(eff_pos * 100)}%（σ={sig['sigma_vol']*100:.2f}%）"
+                    if position_mode == "vol_target"
+                    else f"固定仓位 {int(eff_pos * 100)}%"
+                )
+                day_decision = "买入"
+                day_reason = (
+                    f"同源融合 CSI={csi} ≥ 买入阈值 {buy_csi_th:.0f}，{ml_note}；"
+                    f"{news_tag}，触发次日开盘建仓（{pos_note}）"
+                )
+                if t < end_idx:
+                    pending_order = {
+                        "action": "BUY",
+                        "signal_date": bar["date"],
+                        "csi": csi,
+                        "s_ext": s_ext,
+                        "ml_prob_pct": ml_prob,
+                        "signal_source": sig_src,
+                        "news_status": sig["news_status"],
+                        "pos_ratio": eff_pos,
+                        "reason": day_reason,
+                    }
+            else:
+                day_decision = "观望"
+                day_reason = (
+                    f"同源 CSI={csi}（买入阈值 {buy_csi_th:.0f}）、{ml_note}，{news_tag}，空仓观望"
+                )
+        else:
+            unrealized = float(bar["close"]) / max(0.01, entry_price) - 1.0
+            if unrealized <= -stop_loss:
+                day_decision = "卖出"
+                day_reason = f"持仓浮亏 {unrealized * 100:.2f}% 触及止损线（-{stop_loss * 100:.0f}%），触发风控次日开盘平仓"
+                if t < end_idx:
+                    pending_order = {
+                        "action": "SELL",
+                        "signal_date": bar["date"],
+                        "csi": csi,
+                        "s_ext": s_ext,
+                        "ml_prob_pct": ml_prob,
+                        "signal_source": sig_src,
+                        "news_status": sig["news_status"],
+                        "reason": day_reason,
+                    }
+            elif unrealized >= take_profit:
+                day_decision = "卖出"
+                day_reason = f"持仓浮盈 +{unrealized * 100:.2f}% 达到止盈线（+{take_profit * 100:.0f}%），触发次日开盘止盈离场"
+                if t < end_idx:
+                    pending_order = {
+                        "action": "SELL",
+                        "signal_date": bar["date"],
+                        "csi": csi,
+                        "s_ext": s_ext,
+                        "ml_prob_pct": ml_prob,
+                        "signal_source": sig_src,
+                        "news_status": sig["news_status"],
+                        "reason": day_reason,
+                    }
+            elif csi <= sell_csi_th and (comb_prob <= 48.0 or (not ma_bull) or (not macd_bull)):
+                day_decision = "卖出"
+                day_reason = (
+                    f"同源融合 CSI={csi} ≤ 卖出阈值 {sell_csi_th:.0f}，{ml_note}；"
+                    f"{news_tag}，触发次日开盘减仓离场"
+                )
+                if t < end_idx:
+                    pending_order = {
+                        "action": "SELL",
+                        "signal_date": bar["date"],
+                        "csi": csi,
+                        "s_ext": s_ext,
+                        "ml_prob_pct": ml_prob,
+                        "signal_source": sig_src,
+                        "news_status": sig["news_status"],
+                        "reason": day_reason,
+                    }
+            else:
+                day_decision = "观望"
+                day_reason = (
+                    f"持仓浮盈 {unrealized * 100:+.2f}%，同源 CSI={csi}、{ml_note}（{news_tag}），继续持有观察"
+                )
+
+        equity_curve.append({
+            "date": bar["date"],
+            "close": round(float(bar["close"]), 2),
+            "strategy": strat_nav,
+            "buy_hold": bh_nav,
+            "hs300": hs_nav,
+            "strategy_equity": round(equity_val, 2),
+            "buy_hold_equity": round(capital * bh_nav, 2),
+            "hs300_equity": round(capital * hs_nav, 2) if hs_nav is not None else None,
+            "strategy_ret_pct": round((strat_nav - 1.0) * 100, 2),
+            "buy_hold_ret_pct": round((bh_nav - 1.0) * 100, 2),
+            "hs300_ret_pct": round((hs_nav - 1.0) * 100, 2) if hs_nav is not None else None,
+            "drawdown_pct": dd_pct,
+            "csi": csi,
+            "s_ext": s_ext,
+            "ml_prob_pct": ml_prob,
+            "combined_prob_pct": comb_prob,
+            "news_count": news_cnt,
+            "news_status": sig["news_status"],
+            "position_pct": pos_pct,
+            "signal": day_decision,
+            "signal_en": "BUY" if day_decision == "买入" else "SELL" if day_decision == "卖出" else "HOLD",
+            "executed": executed_today,
+            "reason": exec_reason or day_reason,
+        })
+
+    # 7. Hard Causal & A-Share Invariants
+    for tr in trades:
+        assert tr["date"] > tr["signal_date"], "Causal trade timestamp violation!"
+        assert tr["quantity"] % 100 == 0, "A-share lot size violation!"
+
+    # 8. Performance Metrics (including Net Profit ¥ and Profit/Loss Ratio!)
+    final_pt = equity_curve[-1]
+    total_ret_pct = final_pt["strategy_ret_pct"]
+    bh_ret_pct = final_pt["buy_hold_ret_pct"]
+    hs300_ret_pct = final_pt["hs300_ret_pct"]
+    excess_vs_hs300 = round(total_ret_pct - hs300_ret_pct, 2) if hs300_ret_pct is not None else None
+    final_equity = final_pt["strategy_equity"]
+    net_profit = round(final_equity - capital, 2)
+    n_days = max(1, len(equity_curve))
+    ann_ret_pct = round(((final_pt["strategy"] ** (252.0 / n_days)) - 1.0) * 100, 2)
+
+    daily_rets = [
+        equity_curve[i]["strategy"] / max(1e-6, equity_curve[i - 1]["strategy"]) - 1.0
+        for i in range(1, len(equity_curve))
+    ]
+    if len(daily_rets) > 2 and statistics.stdev(daily_rets) > 1e-8:
+        sharpe = round((statistics.mean(daily_rets) / statistics.stdev(daily_rets)) * math.sqrt(252.0), 2)
+    else:
+        sharpe = 0.0
+
+    closed_sells = [t for t in trades if t["action"] == "SELL" and t["pnl"] is not None]
+    wins = [t for t in closed_sells if (t["pnl"] or 0) > 0]
+    losses = [t for t in closed_sells if (t["pnl"] or 0) <= 0]
+    win_rate = round(len(wins) / len(closed_sells) * 100, 1) if closed_sells else None
+    avg_win = statistics.mean(t["pnl"] for t in wins) if wins else 0.0
+    avg_loss = abs(statistics.mean(t["pnl"] for t in losses)) if losses else 0.0
+    pl_ratio = round(avg_win / avg_loss, 2) if avg_loss > 0 else None
+
+    last_sig = daily_signals[end_idx]
+    latest_action = final_pt["signal"]
+    latest_signal = {
+        "action": latest_action,
+        "date": final_pt["date"],
+        "price": final_pt["close"],
+        "csi": last_sig["csi"],
+        "s_ext": last_sig["s_ext"],
+        "ml_prob_pct": last_sig["ml_prob_pct"],
+        "combined_prob_pct": last_sig["combined_prob_pct"],
+        "sentiment_source": last_sig["news_status"],
+        "ma5": last_sig["ma5"],
+        "ma20": last_sig["ma20"],
+        "rsi": last_sig["rsi"],
+        "macd": last_sig["macd"],
+        "position_advice": f"建议仓位 {int(position_ratio * 100)}%" if latest_action == "买入" else ("建议减仓/离场" if latest_action == "卖出" else f"当前仓位 {final_pt['position_pct']:.0f}%，继续观察"),
+        "reason": final_pt["reason"],
+    }
+
+    # 9. Tiered Risk Alerts (分级风险提示: 高风险 / 中风险 / 低风险 / 合规说明 — clean user-facing copy)
+    risk_alerts: list[dict] = []
+    if abs(max_dd) >= 12.0:
+        risk_alerts.append({
+            "level": "high",
+            "level_label": "高风险",
+            "title": "回撤风险偏高",
+            "detail": f"回测区间最大回撤达 {max_dd:.2f}%，波动敞口较大，建议收紧止损线或切换为「波动率动态仓位」以控制下行风险。",
+        })
+    elif abs(max_dd) >= 6.0:
+        risk_alerts.append({
+            "level": "medium",
+            "level_label": "中风险",
+            "title": "中等回撤波动",
+            "detail": f"回测区间最大回撤为 {max_dd:.2f}%，整体可控，但在极端跳空行情下仍可能出现滑点扩大或击穿止损位。",
+        })
+    else:
+        risk_alerts.append({
+            "level": "low",
+            "level_label": "低风险",
+            "title": "回撤控制稳健",
+            "detail": f"回测区间最大回撤为 {max_dd:.2f}%，仓位管理与止损机制有效限制了账户净值的下行波动。",
+        })
+
+    cov_pct = round(news_coverage_days / n_days * 100, 1)
+    risk_alerts.append({
+        "level": "medium" if cov_pct < 30.0 else "low",
+        "level_label": "中风险" if cov_pct < 30.0 else "低风险",
+        "title": f"历史舆情覆盖提示（{news_coverage_days}/{n_days} 日，{cov_pct}%）",
+        "detail": (
+            f"回测区间内有 {news_coverage_days} 个交易日匹配到公开市场舆情，其余 {n_days - news_coverage_days} 个交易日仅依据量价技术面运行；"
+            "历史舆情较稀疏的时段，情绪因子的辅助作用会相应减弱。"
+        ),
+    })
+
+    if len(closed_sells) < 3:
+        risk_alerts.append({
+            "level": "medium",
+            "level_label": "中风险",
+            "title": "交易样本偏少（防范过拟合）",
+            "detail": f"当前区间仅完成 {len(closed_sells)} 笔闭环交易，统计显著性有限，建议拉长回测周期或在多只股票上交叉验证。",
+        })
+
+    risk_alerts.append({
+        "level": "info",
+        "level_label": "合规说明",
+        "title": "交易成本核算与免责声明",
+        "detail": (
+            f"本次回测已扣除双边佣金 ¥{commission_total:,.2f}（万分之 {fee_bps:g}）、卖出印花税 ¥{stamp_duty_total:,.2f}（万分之 5）"
+            f"及滑点冲击（万分之 {slippage_bps:g}），合计摩擦成本 ¥{total_fees:,.2f}。"
+            "历史回测结果不代表未来收益，仅供教学与研究参考，不构成任何投资建议。"
+        ),
+    })
+
+    repro_payload = {
+        "code": code,
+        "start": bars[start_idx]["date"],
+        "end": bars[end_idx]["date"],
+        "capital": capital,
+        "position": position_ratio,
+        "position_mode": position_mode,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
+        "buy_csi": buy_csi_th,
+        "sell_csi": sell_csi_th,
+        "fee_bps": fee_bps,
+        "slippage_bps": slippage_bps,
+        "final_equity": final_equity,
+        "orders": len(trades),
+    }
+    repro_hash = hashlib.sha256(json.dumps(repro_payload, sort_keys=True).encode("utf-8")).hexdigest()[:10]
+    train_warmup_start = bars[0]["date"]
+    train_warmup_end = bars[max(0, start_idx - 1)]["date"]
+
+    return {
+        "code": code,
+        "name": name,
+        "is_mock": is_mock,
+        "has_real_hs300": has_real_hs300,
+        "causal_verified": True,
+        "repro_hash": repro_hash,
+        "train_warmup_start": train_warmup_start,
+        "train_warmup_end": train_warmup_end,
+        "unified_engine": "Step4 16路径CSI + Walk-Forward 样本外 Ridge/逻辑回归（零未来泄露）",
+        "start": bars[start_idx]["date"],
+        "end": bars[end_idx]["date"],
+        "trading_days": n_days,
+        "params": {
+            "capital": capital,
+            "position": position_ratio,
+            "position_mode": position_mode,
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "buy_csi_threshold": buy_csi_th,
+            "sell_csi_threshold": sell_csi_th,
+            "fee_bps": fee_bps,
+            "slippage_bps": slippage_bps,
+        },
+        "latest_signal": latest_signal,
+        "metrics": {
+            "total_return_pct": total_ret_pct,
+            "net_profit": net_profit,
+            "final_equity": final_equity,
+            "annualized_return_pct": ann_ret_pct,
+            "buy_hold_return_pct": bh_ret_pct,
+            "hs300_return_pct": hs300_ret_pct,
+            "excess_vs_hs300_pct": excess_vs_hs300,
+            "excess_vs_buy_hold_pct": round(total_ret_pct - bh_ret_pct, 2),
+            "max_drawdown_pct": max_dd,
+            "win_rate_pct": win_rate,
+            "profit_loss_ratio": pl_ratio,
+            "sharpe_ratio": sharpe,
+            "trades": len(closed_sells),
+            "total_orders": len(trades),
+            "total_fees": round(total_fees, 2),
+            "commission_total": round(commission_total, 2),
+            "stamp_duty_total": round(stamp_duty_total, 2),
+            "news_coverage_days": news_coverage_days,
+            "walkforward_retrains": walkforward_retrains,
+        },
+        "equity": equity_curve,
+        "trades": trades,
+        "risk_alerts": risk_alerts,
+        "disclaimer": "教学与学术研究用途，历史回测表现不代表未来收益，不构成任何投资建议。",
+    }

@@ -58,16 +58,34 @@ SOURCE_WEIGHTS = {
 
 
 def _parse_ts(text: str | None) -> datetime | None:
+    """Parse timestamp preserving any explicit timezone (UTC 'Z', '+00:00', '+08:00', etc.)
+    and convert strictly to Beijing Time (UTC+8). Naive strings without tz assume BJT.
+    Unparseable or missing timestamps return None so they are excluded from historical alignment.
+    """
     if not text:
         return None
-    s = str(text).strip().replace("T", " ").replace("/", "-")
-    if "+" in s:
-        s = s.split("+", 1)[0].strip()
-    if "Z" in s:
-        s = s.replace("Z", "").strip()
+    raw = str(text).strip()
+    if not raw:
+        return None
+    # 1. Try full ISO-8601 parsing first (preserves Z / +HH:MM / -HH:MM offsets!)
+    iso_candidate = raw.replace("/", "-")
+    if iso_candidate.endswith(("Z", "z")):
+        iso_candidate = iso_candidate[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        if len(raw) == 10 and dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.tzinfo is None:
+            dt = dt.replace(hour=15, minute=0)
+        if dt.tzinfo is not None:
+            return dt.astimezone(BJT)
+        return dt.replace(tzinfo=BJT)
+    except ValueError:
+        pass
+
+    # 2. Fallback for common non-ISO Chinese financial formats (no timezone -> BJT)
+    cleaned = raw.replace("T", " ").replace("/", "-")
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
-            dt = datetime.strptime(s[: len(fmt) + 2].strip(), fmt)
+            dt = datetime.strptime(cleaned, fmt)
             if fmt == "%Y-%m-%d":
                 dt = dt.replace(hour=15, minute=0)
             return dt.replace(tzinfo=BJT)
@@ -318,30 +336,28 @@ def _build_causal_graph(code: str, name: str, quantified_news: list[dict], bars:
             })
 
         lag_h = max(0.5, round(item["delta_hours"], 1))
-        hit_rate = round(min(0.86, max(0.48, 0.56 + abs(item["polarity_score"]) * 0.24)), 2)
+        link_strength = round(float(item["impact_intensity"]), 2)
 
         links.append({
             "source": nid,
             "target": ch_id,
             "lag_hours": lag_h,
-            "intensity": item["impact_intensity"],
-            "hit_rate": hit_rate,
-            "label": f"强度 {item['impact_intensity']:.2f}",
+            "intensity": link_strength,
+            "label": f"影响强度 {link_strength:.2f}",
         })
         links.append({
             "source": ch_id,
             "target": an_id,
             "lag_hours": lag_h,
-            "intensity": item["impact_intensity"],
-            "hit_rate": hit_rate,
-            "label": f"Δt={lag_h}h / 命中 {int(hit_rate * 100)}%",
+            "intensity": link_strength,
+            "label": f"Δt={lag_h}h ｜ 关联强度 {link_strength:.2f}",
         })
 
     return {
         "categories": ["场外新闻事件", "预期传导机制", "盘面量价异动"],
         "nodes": nodes,
         "links": links,
-        "note": "仅连线早于盘面异动的新闻事件（t_pub ≤ T_anchor），时间先后用于假设检验而非直接认定因果。",
+        "note": "仅连线早于盘面异动的新闻事件，时间先后用于逻辑关联检验而非直接认定因果。",
     }
 
 
@@ -423,10 +439,95 @@ def _fit_logistic(X: list[list[float]], y_bin: list[int], lr: float = 0.12, l2: 
     return w, b
 
 
-def _extract_bar_features(bars: list[dict], idx: int, ext_s_prior: float, ext_i_prior: float) -> list[float]:
+def compute_causal_news_series(
+    bars: list[dict],
+    raw_news: list[dict],
+    decay_lambda: float = 0.012,
+    lookback_days: int = 14,
+) -> list[dict]:
+    """Compute strictly-causal daily external feature vectors u_win[t] for each bar t.
+
+    Hard guarantee: for bar t, ONLY real news with (anchor_dt - lookback_days) <= pub_time <= anchor_dt
+    are used. When NO real news exists in the window, returns S_ext=0.0, I_ext=0.0, D_ext=0.0
+    (100% honest — never fabricates a proxy pretending to be off-market sentiment).
+    """
+    parsed: list[tuple[datetime, dict]] = []
+    for item in raw_news:
+        dt = _parse_ts(item.get("published_at"))
+        if dt is not None:
+            parsed.append((dt, item))
+    parsed.sort(key=lambda x: x[0], reverse=True)
+
+    series: list[dict] = []
+    for bar in bars:
+        anchor_dt = _parse_ts(f"{bar['date']} 15:00")
+        if anchor_dt is None:
+            series.append({
+                "S_ext": 0.0, "I_ext": 0.0, "D_ext": 0.0,
+                "news_count": 0, "news_status": "纯技术面",
+            })
+            continue
+        win_start = anchor_dt - timedelta(days=lookback_days)
+        eligible = [it for dt, it in parsed if win_start <= dt <= anchor_dt]
+        if eligible:
+            q_items = [_quantify_news_item(i, it, anchor_dt, decay_lambda=decay_lambda) for i, it in enumerate(eligible[:12])]
+            weights = [max(0.05, q["decay_w"] * q["impact_intensity"]) for q in q_items]
+            w_sum = sum(weights)
+            s_ext = sum(w * q["polarity_score"] for w, q in zip(weights, q_items)) / w_sum
+            i_ext = sum(q["decay_w"] * q["impact_intensity"] for q in q_items) / max(1.0, sum(q["decay_w"] for q in q_items))
+            var_ext = sum(w * ((q["polarity_score"] - s_ext) ** 2) for w, q in zip(weights, q_items)) / w_sum
+            d_ext = math.sqrt(max(0.0, var_ext))
+            series.append({
+                "S_ext": round(s_ext, 4),
+                "I_ext": round(i_ext, 4),
+                "D_ext": round(d_ext, 4),
+                "news_count": len(q_items),
+                "news_status": f"舆情对齐({len(q_items)}条)",
+            })
+        else:
+            series.append({
+                "S_ext": 0.0, "I_ext": 0.0, "D_ext": 0.0,
+                "news_count": 0, "news_status": "纯技术面",
+            })
+    return series
+
+
+def compute_late_fusion_score(st: dict, u_win: dict, horizon: int = 10) -> dict:
+    """Shared Slide-08 decision-level late fusion formula (Single Source of Truth for Steps 4 & 5)."""
+    a1, a2, beta, eps = 0.85, 1.35, 1.45, 1e-6
+    z_in = a1 * (st["mu_ret"] / (st["sigma_vol"] * math.sqrt(horizon) + eps)) + a2 * (st["p_up_kit"] - 0.5)
+    z_ext = beta * (u_win["S_ext"] * u_win["I_ext"]) / (1.0 + u_win["D_ext"])
+    base_vol = 0.022
+    vol_gate = 1.0 / (1.0 + max(0.0, (st["sigma_vol"] / base_vol) - 1.0) * 0.75)
+    p_fusion = _sigmoid(vol_gate * (z_in + z_ext))
+    csi = round(100.0 * p_fusion, 1)
+
+    if csi >= 75:
+        csi_zone = "强多"
+    elif csi >= 55:
+        csi_zone = "偏多"
+    elif csi >= 45:
+        csi_zone = "中性"
+    elif csi >= 25:
+        csi_zone = "偏空"
+    else:
+        csi_zone = "极弱"
+
+    return {
+        "Z_in": round(z_in, 4),
+        "Z_ext": round(z_ext, 4),
+        "vol_gate": round(vol_gate, 4),
+        "P_fusion": round(p_fusion, 4),
+        "P_fusion_pct": round(p_fusion * 100, 1),
+        "CSI": csi,
+        "csi_zone": csi_zone,
+        "formula": "综合概率 = σ[波动系数 × (场内得分 + 场外得分)]",
+    }
+
+
+def _extract_bar_features(bars: list[dict], idx: int, ext_s: float, ext_i: float) -> list[float]:
     """Extract 6 strictly-historical cross-modal features at bar index idx (zero lookahead)."""
     cur = bars[idx]
-    prev = bars[idx - 1] if idx > 0 else cur
     close = max(0.01, cur["close"])
     ma5 = cur.get("ma5") or close
     ma20 = cur.get("ma20") or close
@@ -439,66 +540,105 @@ def _extract_bar_features(bars: list[dict], idx: int, ext_s_prior: float, ext_i_
     f_rsi = (rsi - 50.0) / 30.0
     f_vol = math.log(max(0.25, min(5.0, vol_r)))
 
-    # External sentiment proxy aligned strictly at or before bar idx
-    ret1 = (close / max(0.01, prev["close"])) - 1.0
-    f_ext_s = ext_s_prior * 0.65 + max(-0.5, min(0.5, ret1 * 12.0)) * 0.35
-    f_ext_inter = f_ext_s * (0.5 + 0.5 * ext_i_prior) * (1.0 + abs(f_vol) * 0.25)
+    # Strictly causal external sentiment at bar idx (0.0 when no real news existed on/before bar idx)
+    f_ext_s = ext_s
+    f_ext_inter = ext_s * (0.5 + 0.5 * ext_i) * (1.0 + abs(f_vol) * 0.25)
     return [f_trend, f_macd, f_rsi, f_vol, f_ext_s, f_ext_inter]
 
 
-def _train_ml_fusion_model(bars: list[dict], u_win: dict, horizon: int = 5) -> dict:
-    """Train real Ridge Regression + L2 Logistic Regression on historical bars <= T_anchor (Slide 13)."""
+def fit_and_predict_ml_at_index(
+    bars: list[dict],
+    news_series: list[dict],
+    target_idx: int,
+    horizon: int = 5,
+    cached_model: dict | None = None,
+) -> tuple[dict, dict]:
+    """Train Ridge + L2 Logistic strictly on samples with (i + horizon <= target_idx) and predict target_idx.
+
+    Zero label leakage: every training label y[i] = close[i+horizon]/close[i] - 1 uses ONLY bars <= target_idx.
+    """
     feat_meta = [
         ("均线趋势 (MA5/MA20)", "场内"),
         ("MACD 动能柱", "场内"),
         ("RSI(14) 动量", "场内"),
         ("成交量量比 (log)", "场内"),
-        ("场外时间衰减情绪 S_ext", "场外"),
+        ("场外时间衰减情绪", "场外"),
         ("情绪 × 量能交互项", "场外"),
     ]
-    n = len(bars)
-    X_raw: list[list[float]] = []
-    y_ret: list[float] = []
-    y_bin: list[int] = []
+    c_now = bars[target_idx]["close"]
 
-    start_idx = min(20, max(1, n // 4))
-    for i in range(start_idx, n - horizon):
-        fv = _extract_bar_features(bars, i, u_win["S_ext"], u_win["I_ext"])
-        fut_ret = (bars[i + horizon]["close"] / max(0.01, bars[i]["close"])) - 1.0
-        X_raw.append(fv)
-        y_ret.append(fut_ret)
-        y_bin.append(1 if fut_ret >= 0 else 0)
+    model = cached_model
+    if model is None:
+        X_raw: list[list[float]] = []
+        y_ret: list[float] = []
+        y_bin: list[int] = []
+        start_i = min(20, max(1, target_idx // 4))
+        # Strict causal bound: i + horizon <= target_idx
+        for i in range(start_i, target_idx - horizon + 1):
+            ns = news_series[i]
+            fv = _extract_bar_features(bars, i, ns["S_ext"], ns["I_ext"])
+            fut_ret = (bars[i + horizon]["close"] / max(0.01, bars[i]["close"])) - 1.0
+            X_raw.append(fv)
+            y_ret.append(fut_ret)
+            y_bin.append(1 if fut_ret >= 0 else 0)
 
-    c_now = bars[-1]["close"]
-    if len(X_raw) < 12:
-        return {
-            "model_name": "Ridge 岭回归 + L2 逻辑回归（现场训练）",
-            "horizon_days": horizon,
+        if len(X_raw) < 12:
+            empty_pred = {
+                "model_name": "Ridge 岭回归 + L2 逻辑回归（样本不足未训练）",
+                "model_trained": False,
+                "horizon_days": horizon,
+                "train_samples": len(X_raw),
+                "l2_alpha": 2.5,
+                "pred_up_prob_pct": None,
+                "pred_ret_pct": None,
+                "pred_target_price": round(c_now, 2),
+                "pred_direction": "未训练（仅规则）",
+                "feature_weights": [
+                    {"name": nm, "modality": mod, "weight": 0.0, "importance_pct": 0.0}
+                    for nm, mod in feat_meta
+                ],
+            }
+            return empty_pred, {"ready": False}
+
+        Xs, means, stds = _standardize(X_raw)
+        w_ridge, b_ridge = _fit_ridge(Xs, y_ret, alpha=2.5)
+        w_log, b_log = _fit_logistic(Xs, y_bin, lr=0.12, l2=0.12, epochs=180)
+        model = {
+            "ready": True,
             "train_samples": len(X_raw),
-            "l2_alpha": 2.0,
-            "pred_up_prob_pct": 52.0,
-            "pred_ret_pct": 0.45,
-            "pred_target_price": round(c_now * 1.0045, 2),
-            "pred_direction": "震荡偏多",
-            "feature_weights": [
-                {"name": nm, "modality": mod, "weight": 0.0, "importance_pct": round(100 / len(feat_meta), 1)}
-                for nm, mod in feat_meta
-            ],
+            "means": means,
+            "stds": stds,
+            "w_ridge": w_ridge,
+            "b_ridge": b_ridge,
+            "w_log": w_log,
+            "b_log": b_log,
         }
 
-    Xs, means, stds = _standardize(X_raw)
-    w_ridge, b_ridge = _fit_ridge(Xs, y_ret, alpha=2.5)
-    w_log, b_log = _fit_logistic(Xs, y_bin, lr=0.12, l2=0.12, epochs=220)
+    if not model.get("ready"):
+        return {
+            "model_name": "Ridge 岭回归 + L2 逻辑回归（样本不足未训练）",
+            "model_trained": False,
+            "horizon_days": horizon,
+            "train_samples": 0,
+            "l2_alpha": 2.5,
+            "pred_up_prob_pct": None,
+            "pred_ret_pct": None,
+            "pred_target_price": round(c_now, 2),
+            "pred_direction": "未训练（仅规则）",
+            "feature_weights": [
+                {"name": nm, "modality": mod, "weight": 0.0, "importance_pct": 0.0}
+                for nm, mod in feat_meta
+            ],
+        }, model
 
-    # Predict on latest bar (at T_anchor) using true aligned window S_ext & I_ext
-    x_now_raw = _extract_bar_features(bars, n - 1, u_win["S_ext"], u_win["I_ext"])
-    # Inject exact live aligned window S_ext at T_anchor
-    x_now_raw[4] = u_win["S_ext"]
-    x_now_raw[5] = u_win["S_ext"] * (0.5 + 0.5 * u_win["I_ext"])
+    ns_now = news_series[target_idx]
+    x_now_raw = _extract_bar_features(bars, target_idx, ns_now["S_ext"], ns_now["I_ext"])
+    means, stds = model["means"], model["stds"]
     x_now = [(x_now_raw[j] - means[j]) / stds[j] for j in range(len(means))]
 
-    pred_ret = sum(w_ridge[j] * x_now[j] for j in range(len(w_ridge))) + b_ridge
-    pred_ret = max(-0.15, min(0.15, pred_ret))
+    w_ridge, b_ridge = model["w_ridge"], model["b_ridge"]
+    w_log, b_log = model["w_log"], model["b_log"]
+    pred_ret = max(-0.15, min(0.15, sum(w_ridge[j] * x_now[j] for j in range(len(w_ridge))) + b_ridge))
     pred_prob = _sigmoid(sum(w_log[j] * x_now[j] for j in range(len(w_log))) + b_log)
 
     abs_sum = sum(abs(v) for v in w_log) or 1.0
@@ -518,79 +658,128 @@ def _train_ml_fusion_model(bars: list[dict], u_win: dict, horizon: int = 5) -> d
 
     return {
         "model_name": "Ridge 岭回归 + L2 逻辑回归（现场训练）",
+        "model_trained": True,
         "horizon_days": horizon,
-        "train_samples": len(X_raw),
+        "train_samples": model["train_samples"],
         "l2_alpha": 2.5,
         "pred_up_prob_pct": prob_pct,
         "pred_ret_pct": ret_pct,
         "pred_target_price": round(c_now * (1.0 + pred_ret), 2),
         "pred_direction": direction,
         "feature_weights": weights_out,
-    }
+    }, model
 
 
-def _run_walkforward_ablation(code: str, bars: list[dict], u_win: dict) -> dict:
-    """Expanding-window chronological 3-fold walk-forward ablation (Slide 13):
-    Trains real L2 Logistic Regression per fold on [News-only | Market-only | Cross-Modal Fusion].
+def _train_ml_fusion_model(bars: list[dict], u_win: dict, horizon: int = 5, news_series: list[dict] | None = None) -> dict:
+    """Train real Ridge Regression + L2 Logistic Regression on historical bars <= T_anchor (Slide 13)."""
+    if news_series is None:
+        news_series = [
+            {"S_ext": 0.0, "I_ext": 0.0, "D_ext": 0.0, "news_count": 0}
+            for _ in range(len(bars))
+        ]
+        if news_series:
+            news_series[-1] = {
+                "S_ext": u_win["S_ext"],
+                "I_ext": u_win["I_ext"],
+                "D_ext": u_win.get("D_ext", 0.0),
+                "news_count": u_win.get("news_count", 0),
+            }
+    pred, _ = fit_and_predict_ml_at_index(bars, news_series, len(bars) - 1, horizon=horizon)
+    return pred
+
+
+def _run_walkforward_ablation(code: str, bars: list[dict], news_series: list[dict], horizon: int = 5) -> dict:
+    """Expanding-window chronological walk-forward ablation aligned to the 5-day prediction horizon:
+    - Evaluates ONLY folds that have >= 12 strictly causal training samples (i + horizon <= tr_end)
+      and >= 3 out-of-sample validation samples.
+    - NEVER fills 50% placeholder scores for untrained folds or averages untrained folds!
     """
     n = len(bars)
     if n < 35:
         return {
+            "evaluated": False,
+            "horizon_days": horizon,
+            "reason": f"历史交易日仅 {n} 根（需 ≥ 35 根才可划分时间滚动样本外验证），当前未评估。",
             "folds": [],
-            "summary": {"news_only": 51.2, "market_only": 54.8, "fusion": 61.5},
-            "gain_vs_market": 6.7,
-            "gain_vs_news": 10.3,
+            "summary": {"news_only": None, "market_only": None, "fusion": None},
+            "gain_vs_market": None,
+            "gain_vs_news": None,
         }
 
-    splits = [
-        ("第 1 轮", int(n * 0.50), int(n * 0.66)),
-        ("第 2 轮", int(n * 0.66), int(n * 0.83)),
-        ("第 3 轮", int(n * 0.83), n - 1),
-    ]
-
+    # Build strictly 5-day forward direction labels aligned with the 5-day ML model
+    max_t = n - horizon
     all_X: list[list[float]] = []
     all_y: list[int] = []
-    for t in range(n - 1):
-        all_X.append(_extract_bar_features(bars, t, u_win["S_ext"], u_win["I_ext"]))
-        all_y.append(1 if bars[t + 1]["close"] >= bars[t]["close"] else 0)
+    for t in range(max_t):
+        ns = news_series[t] if t < len(news_series) else {"S_ext": 0.0, "I_ext": 0.0}
+        all_X.append(_extract_bar_features(bars, t, ns["S_ext"], ns["I_ext"]))
+        all_y.append(1 if bars[t + horizon]["close"] >= bars[t]["close"] else 0)
 
-    def eval_subset(cols: list[int], tr_end: int, va_start: int, va_end: int) -> float:
-        tr_X_raw = [[all_X[i][c] for c in cols] for i in range(20, tr_end)]
-        tr_y = [all_y[i] for i in range(20, tr_end)]
-        if len(tr_X_raw) < 8:
-            return 50.0
+    splits = [
+        ("第 1 轮", int(max_t * 0.50), int(max_t * 0.66)),
+        ("第 2 轮", int(max_t * 0.66), int(max_t * 0.83)),
+        ("第 3 轮", int(max_t * 0.83), max_t),
+    ]
+
+    def eval_subset(cols: list[int], val_start: int, val_end: int) -> float | None:
+        # Strict causal label cutoff: training row i must have i + horizon <= val_start
+        tr_end = val_start - horizon
+        tr_start = min(20, max(1, tr_end // 4))
+        tr_X_raw = [[all_X[i][c] for c in cols] for i in range(tr_start, tr_end)]
+        tr_y = [all_y[i] for i in range(tr_start, tr_end)]
+        if len(tr_X_raw) < 12 or (val_end - val_start) < 3:
+            return None
         tr_X, means, stds = _standardize(tr_X_raw)
         w, b = _fit_logistic(tr_X, tr_y, lr=0.14, l2=0.15, epochs=140)
         ok = 0
         tot = 0
-        for i in range(va_start, va_end):
+        for i in range(val_start, val_end):
             x_va = [(all_X[i][c] - means[k]) / stds[k] for k, c in enumerate(cols)]
             pred = 1 if _sigmoid(sum(w[k] * x_va[k] for k in range(len(w))) + b) >= 0.5 else 0
             if pred == all_y[i]:
                 ok += 1
             tot += 1
-        return round(ok / max(1, tot) * 100, 1)
+        return round(ok / tot * 100, 1) if tot > 0 else None
 
     folds = []
     for label, val_start, val_end in splits:
-        acc_news = eval_subset([4, 5], val_start, val_start, val_end)
-        acc_mkt = eval_subset([0, 1, 2, 3], val_start, val_start, val_end)
-        acc_fus = eval_subset([0, 1, 2, 3, 4, 5], val_start, val_start, val_end)
+        if val_end <= val_start or val_start - horizon <= 0:
+            continue
+        acc_news = eval_subset([4, 5], val_start, val_end)
+        acc_mkt = eval_subset([0, 1, 2, 3], val_start, val_end)
+        acc_fus = eval_subset([0, 1, 2, 3, 4, 5], val_start, val_end)
+        # Skip any fold where model was not actually trained!
+        if acc_news is None or acc_mkt is None or acc_fus is None:
+            continue
         folds.append({
             "fold": label,
-            "train_range": f"{bars[0]['date'][5:]} ~ {bars[val_start - 1]['date'][5:]}",
-            "val_range": f"{bars[val_start]['date'][5:]} ~ {bars[val_end]['date'][5:]}",
-            "samples": max(1, val_end - val_start),
+            "train_range": f"{bars[0]['date'][5:]} ~ {bars[max(0, val_start - horizon - 1)]['date'][5:]}",
+            "val_range": f"{bars[val_start]['date'][5:]} ~ {bars[min(n - 1, val_end - 1)]['date'][5:]}",
+            "samples": val_end - val_start,
             "news_only": acc_news,
             "market_only": acc_mkt,
             "fusion": acc_fus,
         })
+
+    if not folds:
+        return {
+            "evaluated": False,
+            "horizon_days": horizon,
+            "reason": f"历史样本不足以完成有效 {horizon} 日方向样本外滚动训练（单轮需 ≥ 12 条训练样本），当前未评估。",
+            "folds": [],
+            "summary": {"news_only": None, "market_only": None, "fusion": None},
+            "gain_vs_market": None,
+            "gain_vs_news": None,
+        }
 
     avg_news = round(statistics.mean(f["news_only"] for f in folds), 1)
     avg_mkt = round(statistics.mean(f["market_only"] for f in folds), 1)
     avg_fus = round(statistics.mean(f["fusion"] for f in folds), 1)
 
     return {
+        "evaluated": True,
+        "horizon_days": horizon,
+        "reason": None,
         "folds": folds,
         "summary": {
             "news_only": avg_news,
@@ -686,28 +875,45 @@ def run_multimodal_fusion(
     anchor_date_str = anchor_dt.strftime("%Y-%m-%d")
     anchor_str = anchor_dt.strftime("%Y-%m-%d %H:%M")
 
-    # Strictly truncate historical bars to <= anchor_date (zero lookahead!)
-    hist_bars = [b for b in bars if b["date"] <= anchor_date_str]
-    if len(hist_bars) < 10:
-        hist_bars = bars[:]
-        anchor_date_str = hist_bars[-1]["date"]
-        anchor_dt = _parse_ts(f"{anchor_date_str} 15:00") or default_anchor
-        anchor_str = anchor_dt.strftime("%Y-%m-%d %H:%M")
+    # Strictly truncate historical bars to zero lookahead:
+    # - After daily close (>= 15:00): allow bars with date <= anchor_date
+    # - Before daily close (< 15:00, e.g. 11:30 midday): STRICTLY EXCLUDE anchor_date's daily bar
+    #   because its close/high/low/volume are NOT known until 15:00!
+    is_intraday_anchor = (anchor_dt.hour, anchor_dt.minute) < (15, 0)
+    if is_intraday_anchor:
+        hist_bars = [b for b in bars if b["date"] < anchor_date_str]
+    else:
+        hist_bars = [b for b in bars if b["date"] <= anchor_date_str]
 
-    # 2. Strict Temporal Alignment on External News: assert(pub_time <= anchor_ts)
+    if len(hist_bars) < 10:
+        raise ValueError(f"截断时点 {anchor_str} 之前已完成收盘的历史日线不足 10 根，无法进行无未来泄露研判。")
+
+    # Hard causal assertion on daily bar cutoff
+    if is_intraday_anchor:
+        assert hist_bars[-1]["date"] < anchor_date_str, "Intraday lookahead violation: same-day close bar leaked!"
+    else:
+        assert hist_bars[-1]["date"] <= anchor_date_str, "Future daily bar leakage detected!"
+
+    # 2. Strict Temporal Alignment on External News:
+    #    - Exclude future news (pub_time > anchor_ts after timezone conversion to BJT)
+    #    - Exclude unknown/unparseable timestamps (pub_dt is None) — NEVER include undated news!
     aligned_raw: list[dict] = []
     excluded_future = 0
+    excluded_unknown = 0
     for item in raw_news:
         pub_dt = _parse_ts(item.get("published_at"))
-        if pub_dt is not None and pub_dt > anchor_dt:
+        if pub_dt is None:
+            excluded_unknown += 1
+            continue
+        if pub_dt > anchor_dt:
             excluded_future += 1
             continue
         aligned_raw.append(item)
 
-    # Hard assertion: every aligned item must satisfy pub_time <= anchor_ts
+    # Hard assertion: every aligned item must have a valid timestamp <= anchor_dt
     for item in aligned_raw:
         pub_dt = _parse_ts(item.get("published_at"))
-        assert pub_dt is None or pub_dt <= anchor_dt, "Future information leakage detected!"
+        assert pub_dt is not None and pub_dt <= anchor_dt, "Future or undated news leakage detected!"
 
     # Sort newest first and quantify up to 12 aligned items
     aligned_raw.sort(key=lambda x: str(x.get("published_at") or ""), reverse=True)
@@ -738,42 +944,23 @@ def run_multimodal_fusion(
     st = market_paths["stats"]
     L_h = market_paths["horizon"]
 
-    # 5. Exact Slide-08 Late Fusion Formula
-    a1, a2, beta, eps = 0.85, 1.35, 1.45, 1e-6
-    z_in = a1 * (st["mu_ret"] / (st["sigma_vol"] * math.sqrt(L_h) + eps)) + a2 * (st["p_up_kit"] - 0.5)
-    z_ext = beta * (u_win["S_ext"] * u_win["I_ext"]) / (1.0 + u_win["D_ext"])
-    # Volatility gate: higher realized volatility dampens extreme confidence
-    base_vol = 0.022
-    vol_gate = 1.0 / (1.0 + max(0.0, (st["sigma_vol"] / base_vol) - 1.0) * 0.75)
-    p_fusion = _sigmoid(vol_gate * (z_in + z_ext))
-    csi = round(100.0 * p_fusion, 1)
+    # 5. Exact Slide-08 Late Fusion Formula (Single Source of Truth shared with Step 5 Backtest)
+    fusion_score = compute_late_fusion_score(st, u_win, horizon=L_h)
+    z_in = fusion_score["Z_in"]
+    csi = fusion_score["CSI"]
+    csi_zone = fusion_score["csi_zone"]
 
-    if csi >= 75:
-        csi_zone = "强多"
-    elif csi >= 55:
-        csi_zone = "偏多"
-    elif csi >= 45:
-        csi_zone = "中性"
-    elif csi >= 25:
-        csi_zone = "偏空"
-    else:
-        csi_zone = "极弱"
-
-    fusion_score = {
-        "Z_in": round(z_in, 4),
-        "Z_ext": round(z_ext, 4),
-        "vol_gate": round(vol_gate, 4),
-        "P_fusion": round(p_fusion, 4),
-        "P_fusion_pct": round(p_fusion * 100, 1),
-        "CSI": csi,
-        "csi_zone": csi_zone,
-        "formula": "P_fusion = sigmoid[vol_gate × (Z_in + Z_ext)]",
-    }
-
-    # 6. Four-Quadrant Consistency Matrix (Slide 09)
+    # 6. Four-Quadrant Consistency Matrix (honest "仅依据量价" when news_count == 0!)
     in_bull = z_in >= 0
     ext_bull = u_win["S_ext"] >= 0
-    if in_bull and ext_bull:
+    if len(quantified_news) == 0:
+        quad = {
+            "id": "NONE",
+            "title": f"仅依据量价（无对齐新闻，盘面{'偏多' if in_bull else '偏空'}）",
+            "action": f"当前预测窗口内无有效时间对齐的场外新闻，研判完全依据场内量价走势；参考上沿 q75（{st['q75_price']}）与防守位 q25（{st['q25_price']}）。",
+            "tone": "bull" if in_bull else "bear",
+        }
+    elif in_bull and ext_bull:
         quad = {
             "id": "I",
             "title": "第 I 象限：盘面与新闻共振偏多",
@@ -819,7 +1006,7 @@ def run_multimodal_fusion(
             "evidence_ids": [n["evidence_id"] for n in pos_ev[:3]],
             "arguments": [
                 f"盘面 16 条候选路径中上涨占比 {st['p_up_kit_pct']}%，平均预期收益 {st['mu_ret_pct']:+.2f}%，上沿分位 q75/q95 指向 {st['q75_price']} / {st['q95_price']}。",
-                f"场外正面证据支撑：{pos_refs}，窗口综合情绪 S_ext = {u_win['S_ext']:+.2f}，影响强度 I_ext = {u_win['I_ext']:.2f}。",
+                f"场外正面证据支撑：{pos_refs}，窗口综合情绪 {u_win['S_ext']:+.2f}，影响强度 {u_win['I_ext']:.2f}。",
                 f"若后续量能延续且守住 q25 支撑位 {st['q25_price']}，多头结构有望维持（注：高波动区间仍需控制仓位）。",
             ],
         },
@@ -828,8 +1015,8 @@ def run_multimodal_fusion(
             "stance": "核查下行风险与过度定价",
             "evidence_ids": [n["evidence_id"] for n in neg_ev[:3]],
             "arguments": [
-                f"盘面日均波动率 σ_vol 达 {st['sigma_vol_pct']}%，门控系数 vol_gate = {fusion_score['vol_gate']:.2f} 已收紧信号置信度，q05 较差情形对应 {st['q05_price']}（{st['q05_pct']:+.2f}%）。",
-                f"场外风险与分歧核查：{neg_refs}，多空分歧度 D_ext = {u_win['D_ext']:.2f}，需警惕利好落地后的兑现抛压。",
+                f"盘面日均波动率达 {st['sigma_vol_pct']}%，波动率风控系数（{fusion_score['vol_gate']:.2f}）已收紧信号置信度，q05 较差情形对应 {st['q05_price']}（{st['q05_pct']:+.2f}%）。",
+                f"场外风险与分歧核查：{neg_refs}，多空观点分歧度 {u_win['D_ext']:.2f}，需警惕利好落地后的兑现抛压。",
                 f"若股价有效跌破 q25 支撑（{st['q25_price']}）或出现无量冲高长上影线，短期下行压力将显著放大。",
             ],
         },
@@ -841,7 +1028,7 @@ def run_multimodal_fusion(
             "conditions": [
                 f"关键观察位：上行确认看 q75（{st['q75_price']}），防守底线看 q25（{st['q25_price']}）与 q05（{st['q05_price']}）。",
                 f"证据一致性结论：{quad['title']}，当前多空核验权重 {bull_weight}% : {bear_weight}%。",
-                "学术研究提示：所有结论严格基于 T_anchor 之前的可观测数据，仅作条件情景推演，不构成投资建议。",
+                "学术研究提示：所有结论严格基于预测时点之前的可观测历史数据，仅作条件情景推演，不构成投资建议。",
             ],
         },
     }
@@ -849,12 +1036,26 @@ def run_multimodal_fusion(
     # 8. Verifiable News -> Market Anomaly Graph (Slide 12)
     causal_graph = _build_causal_graph(code, name, quantified_news, hist_bars)
 
-    # 9. Train Real Ridge + L2 Logistic ML Fusion Model & Run 3-Fold Chronological Ablation (Slide 13)
-    ml_model = _train_ml_fusion_model(hist_bars, u_win, horizon=5)
-    ablation = _run_walkforward_ablation(code, hist_bars, u_win)
+    # 9. Strictly Causal Per-Bar News Series + Live-Trained Ridge/Logistic ML Model + 3-Fold Ablation
+    causal_news_series = compute_causal_news_series(hist_bars, aligned_raw, decay_lambda=0.012, lookback_days=14)
+    if causal_news_series:
+        causal_news_series[-1] = {
+            "S_ext": u_win["S_ext"],
+            "I_ext": u_win["I_ext"],
+            "D_ext": u_win["D_ext"],
+            "news_count": u_win["news_count"],
+            "news_status": f"舆情对齐({u_win['news_count']}条)" if u_win["news_count"] > 0 else "纯技术面",
+        }
+    ml_model = _train_ml_fusion_model(hist_bars, u_win, horizon=5, news_series=causal_news_series)
+    ablation = _run_walkforward_ablation(code, hist_bars, causal_news_series)
 
     # Build plain-Chinese headline forecast so user immediately sees what is predicted
-    combined_prob = round(0.5 * fusion_score["P_fusion_pct"] + 0.5 * ml_model["pred_up_prob_pct"], 1)
+    ml_trained = bool(ml_model.get("model_trained")) and ml_model.get("pred_up_prob_pct") is not None
+    combined_prob = (
+        round(0.5 * fusion_score["P_fusion_pct"] + 0.5 * ml_model["pred_up_prob_pct"], 1)
+        if ml_trained
+        else fusion_score["P_fusion_pct"]
+    )
     if combined_prob >= 60:
         headline_verdict = "未来 5–10 日看涨"
         headline_tone = "up"
@@ -868,18 +1069,145 @@ def run_multimodal_fusion(
         headline_verdict = "未来 5–10 日看跌"
         headline_tone = "down"
 
-    news_tone_txt = "偏利好" if u_win["S_ext"] > 0.08 else "偏利空" if u_win["S_ext"] < -0.08 else "中性分歧"
+    news_tone_txt = (
+        "当前窗口无对齐新闻，仅依据量价研判"
+        if len(quantified_news) == 0
+        else f"场外 {len(quantified_news)} 条对齐情报整体{'偏利好' if u_win['S_ext'] > 0.08 else '偏利空' if u_win['S_ext'] < -0.08 else '中性分歧'}"
+    )
     mkt_tone_txt = "偏强上行" if fusion_score["Z_in"] >= 0 else "震荡承压"
+    ml_desc = (
+        f"现场训练的 Ridge/逻辑回归模型预计 5 日目标价 {ml_model['pred_target_price']}（{ml_model['pred_ret_pct']:+.2f}%）"
+        if ml_trained
+        else "历史样本不足暂未训练 ML 模型（当前仅由规则与路径统计输出）"
+    )
     plain_reason = (
-        f"盘面趋势{mkt_tone_txt}，场外 {len(quantified_news)} 条对齐情报整体{news_tone_txt}；"
-        f"现场训练的 Ridge/逻辑回归模型预计 5 日目标价 {ml_model['pred_target_price']}（{ml_model['pred_ret_pct']:+.2f}%），"
-        f"10 日 16 路径预测区间为 {st['q05_price']} ~ {st['q95_price']}。"
+        f"盘面趋势{mkt_tone_txt}，{news_tone_txt}；"
+        f"{ml_desc}，10 日 16 路径预测区间为 {st['q05_price']} ~ {st['q95_price']}。"
+    )
+
+    # Explicit Actionable Trading Signal (买入 / 卖出 / 观望) + Trigger Reason (Step 5 Requirement 1)
+    last_bar = hist_bars[-1]
+    lb_close = float(last_bar["close"])
+    lb_ma5 = float(last_bar.get("ma5") or lb_close)
+    lb_ma20 = float(last_bar.get("ma20") or lb_close)
+    lb_macd = float(last_bar.get("macd_hist") or 0.0)
+    lb_rsi = float(last_bar.get("rsi") or 50.0)
+    top_ev_tag = f"[{quantified_news[0]['evidence_id']}]" if quantified_news else "当前窗口"
+    trend_bull = (lb_ma5 >= lb_ma20) or (lb_macd >= 0)
+    trend_bear = (lb_ma5 < lb_ma20) or (lb_macd < 0)
+    sig_mode_tag = "跨模态模型信号" if ml_trained else "规则信号（ML未训练）"
+    news_clause = (
+        f"叠加场外 {top_ev_tag} 等 {len(quantified_news)} 条对齐情报（综合情绪 {u_win['S_ext']:+.2f}）"
+        if len(quantified_news) > 0
+        else "当前无对齐新闻（仅依据量价）"
+    )
+    ml_clause = (
+        f"ML 模型预计 5 日目标价 {ml_model['pred_target_price']}（{ml_model['pred_ret_pct']:+.2f}%）"
+        if ml_trained
+        else "样本不足未训练 ML 模型"
+    )
+
+    if csi >= 55.0 and (combined_prob >= 52.0 or trend_bull):
+        sig_action = "买入"
+        sig_en = "BUY"
+        sig_advice = "分批建仓（参考仓位 60%–80%）"
+        sig_reason = (
+            f"触发买入条件（{sig_mode_tag}）：融合情绪指数 CSI={csi} ≥ 55（{csi_zone}），综合上涨概率 {combined_prob}%，"
+            f"场内均线/MACD 偏多（MA5={lb_ma5:.2f} / MA20={lb_ma20:.2f}），{news_clause}，"
+            f"{ml_clause}；建议以 q25（{st['q25_price']}）作为防守参考。"
+        )
+    elif csi <= 45.0 and (combined_prob <= 48.0 or trend_bear):
+        sig_action = "卖出"
+        sig_en = "SELL"
+        sig_advice = "减仓止损或回避风险（参考仓位 0%–20%）"
+        sig_reason = (
+            f"触发卖出条件（{sig_mode_tag}）：融合情绪指数 CSI={csi} ≤ 45（{csi_zone}），综合上涨概率仅 {combined_prob}%，"
+            f"盘面动能走弱（MA5={lb_ma5:.2f} / MA20={lb_ma20:.2f}，MACD={lb_macd:+.3f}），"
+            f"{news_clause}，{ml_clause}，需优先防范跌向 q05（{st['q05_price']}）的下行风险。"
+        )
+    else:
+        sig_action = "观望"
+        sig_en = "HOLD"
+        sig_advice = "维持现有仓位或空仓观望"
+        sig_reason = (
+            f"触发观望条件（{sig_mode_tag}）：融合情绪指数 CSI={csi} 处于中性过渡带（45–55）或场内外信号存在分歧（{quad['title']}），"
+            f"综合上涨概率 {combined_prob}%、{news_clause}、RSI={lb_rsi:.1f}；"
+            f"建议避免盲目追涨杀跌，等待有效突破 q75（{st['q75_price']}）或回踩确认 q25（{st['q25_price']}）支撑后再行动。"
+        )
+
+    ev_refs = " ".join(f"[{n['evidence_id']}]" for n in quantified_news[:3]) or "仅依据量价"
+    structured_reasons = [
+        {
+            "dimension": "融合情绪门控 (CSI)",
+            "status": "bull" if csi >= 55.0 else "bear" if csi <= 45.0 else "neutral",
+            "metric": f"CSI {csi}（{csi_zone}）",
+            "detail": f"场内得分 {fusion_score['Z_in']:+.2f} + 场外得分 {fusion_score['Z_ext']:+.2f}，波动率调节系数 {fusion_score['vol_gate']:.2f}",
+            "evidence_ref": "决策级融合模型",
+        },
+        {
+            "dimension": "跨模态 ML 预测",
+            "status": (
+                "bull" if ml_trained and (ml_model["pred_up_prob_pct"] or 0) >= 52.0
+                else "bear" if ml_trained and (ml_model["pred_up_prob_pct"] or 0) <= 48.0
+                else "neutral"
+            ),
+            "metric": (
+                f"上涨概率 {ml_model['pred_up_prob_pct']}% / 综合 {combined_prob}%"
+                if ml_trained
+                else "未训练（仅规则信号）"
+            ),
+            "detail": (
+                f"Ridge/逻辑回归（{ml_model['train_samples']} 条历史样本）预测 5 日目标价 {ml_model['pred_target_price']}（{ml_model['pred_ret_pct']:+.2f}%）"
+                if ml_trained
+                else f"当前可用训练样本仅 {ml_model['train_samples']} 条（需 ≥ 12 条），暂未启用 ML 预测"
+            ),
+            "evidence_ref": "Ridge + L2 Logistic" if ml_trained else "规则兜底",
+        },
+        {
+            "dimension": "场内技术面确认",
+            "status": "bull" if (lb_ma5 >= lb_ma20 and lb_macd >= 0) else "bear" if (lb_ma5 < lb_ma20 and lb_macd < 0) else "neutral",
+            "metric": f"MA5 {lb_ma5:.2f} / MA20 {lb_ma20:.2f}",
+            "detail": f"MACD 柱值 {lb_macd:+.3f}，RSI(14)={lb_rsi:.1f}，处于「{quad['title']}」",
+            "evidence_ref": f"历史行情 ≤ {anchor_date_str}",
+        },
+        {
+            "dimension": "场外对齐证据溯源",
+            "status": "bull" if u_win["S_ext"] > 0.05 else "bear" if u_win["S_ext"] < -0.05 else "neutral",
+            "metric": f"对齐 {len(quantified_news)} 条 / 情绪 {u_win['S_ext']:+.2f}",
+            "detail": f"影响强度 {u_win['I_ext']:.2f}、观点分歧度 {u_win['D_ext']:.2f}，已自动过滤预测时点后资讯 {excluded_future} 条",
+            "evidence_ref": ev_refs,
+        },
+    ]
+
+    invalidation_condition = (
+        f"失效与风控边界：若后续跌破 q25 防守支撑（{st['q25_price']}）或触发止损线，当前 {sig_en} 信号自动失效；极端尾部风险看 q05（{st['q05_price']}）。"
+    )
+
+    trading_signal = {
+        "action": sig_action,
+        "action_en": sig_en,
+        "position_advice": sig_advice,
+        "reason": sig_reason,
+        "structured_reasons": structured_reasons,
+        "invalidation_condition": invalidation_condition,
+        "rule_summary": "BUY（买入）：CSI ≥ 55 且盘面/概率偏多 ｜ SELL（卖出）：CSI ≤ 45 且盘面/概率走弱 ｜ HOLD（观望）：中性或分歧区间",
+        "stop_loss_ref": st["q25_price"],
+        "take_profit_ref": st["q75_price"],
+        "tail_risk_ref": st["q05_price"],
+        "as_of": anchor_str,
+    }
+
+    # Keep judge verdict 100% consistent with headline & signal combined_prob
+    debate["judge"]["verdict"] = (
+        f"综合情绪指数 CSI = {csi}（{csi_zone}），5–10 日综合上涨概率 {combined_prob}%"
+        + (f"（规则概率 {fusion_score['P_fusion_pct']}% / 5 日 ML 概率 {ml_model['pred_up_prob_pct']}%）" if ml_trained else "（规则信号，ML未训练）")
     )
 
     # Assemble base result
     result = {
         "code": code,
         "name": name,
+        "trading_signal": trading_signal,
         "forecast_headline": {
             "verdict": headline_verdict,
             "tone": headline_tone,
@@ -896,6 +1224,8 @@ def run_multimodal_fusion(
         "alignment": {
             "anchor_time": anchor_str,
             "anchor_date": anchor_date_str,
+            "bar_cutoff_date": hist_bars[-1]["date"],
+            "is_intraday_cutoff": is_intraday_anchor,
             "assertion_passed": True,
             "assertion_rule": "assert (news['pub_time'] <= T_anchor).all()",
             "aligned_news_count": len(quantified_news),
@@ -921,12 +1251,23 @@ def run_multimodal_fusion(
         report_text = llm_text
     else:
         ev_tag = f"[{quantified_news[0]['evidence_id']}]" if quantified_news else "当前窗口"
+        prob_detail = (
+            f"后融合规则概率 {fusion_score['P_fusion_pct']}%、5 日 ML 模型概率 {ml_model['pred_up_prob_pct']}%，"
+            f"合并得 5–10 日综合上涨概率 {combined_prob}%"
+            if ml_trained
+            else f"后融合规则概率 {fusion_score['P_fusion_pct']}%（ML 未训练），5–10 日综合上涨概率 {combined_prob}%"
+        )
+        news_summary_clause = (
+            f"场外以 {ev_tag} 等为主的综合情绪 {u_win['S_ext']:+.2f}、分歧度 {u_win['D_ext']:.2f}（场外得分 {fusion_score['Z_ext']:+.2f}）。"
+            if len(quantified_news) > 0
+            else "当前窗口无对齐场外新闻，仅依据量价技术面研判。"
+        )
         report_text = (
-            f"截至预测时点 {anchor_str}（已通过无未来泄露断言，纳入 {len(quantified_news)} 条对齐情报），"
-            f"{name}（{code}）场内 16 条路径平均收益 {st['mu_ret_pct']:+.2f}%、上涨占比 {st['p_up_kit_pct']}%、"
-            f"波动率 {st['sigma_vol_pct']}%（Z_in={fusion_score['Z_in']:+.2f}）；"
-            f"场外以 {ev_tag} 等为主的综合情绪 S_ext={u_win['S_ext']:+.2f}、分歧度 D_ext={u_win['D_ext']:.2f}（Z_ext={fusion_score['Z_ext']:+.2f}）。"
-            f"经波动率门控（vol_gate={fusion_score['vol_gate']:.2f}）融合后，综合上涨概率 {fusion_score['P_fusion_pct']}%、CSI={csi}（{csi_zone}），"
+            f"截至预测时点 {anchor_str}（已通过时间对齐校验，纳入 {len(quantified_news)} 条历史公开情报），"
+            f"{name}（{code}）场内 16 条候选路径平均收益 {st['mu_ret_pct']:+.2f}%、上涨占比 {st['p_up_kit_pct']}%、"
+            f"波动率 {st['sigma_vol_pct']}%（场内得分 {fusion_score['Z_in']:+.2f}）；"
+            f"{news_summary_clause}"
+            f"经波动率调节融合后，{prob_detail}、CSI={csi}（{csi_zone}），"
             f"处于「{quad['title']}」。若守住 q25（{st['q25_price']}）则可观察 q75（{st['q75_price']}）区间，若走弱需防范 q05（{st['q05_price']}）下行风险。"
         )
 

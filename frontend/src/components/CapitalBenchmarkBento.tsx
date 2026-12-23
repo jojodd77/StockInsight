@@ -204,11 +204,11 @@ export function CapitalBenchmarkBento({
                 </div>
                 <div style="display:flex;justify-content:space-between;gap:14px;">
                   <span style="color:${mutedCss};"><span style="color:#f59e0b;">●</span> ${benchmark.benchmark_name.split(' ')[0]}</span>
-                  <b style="color:${colorOf(p.index_pct)};">${signed(p.index_pct)}%</b>
+                  <b style="color:${p.index_pct != null ? colorOf(p.index_pct) : mutedCss};">${p.index_pct != null ? `${signed(p.index_pct)}%` : '缺失'}</b>
                 </div>
                 <div style="display:flex;justify-content:space-between;gap:14px;padding-top:5px;margin-top:2px;border-top:1px solid ${lineCss};">
                   <span style="color:${mutedCss};">超额 Alpha</span>
-                  <b style="color:${colorOf(p.alpha)};">${signed(p.alpha)}%</b>
+                  <b style="color:${p.alpha != null ? colorOf(p.alpha) : mutedCss};">${p.alpha != null ? `${signed(p.alpha)}%` : '—'}</b>
                 </div>
               </div>
             </div>
@@ -354,11 +354,11 @@ export function CapitalBenchmarkBento({
           </div>
           {benchmark && (
             <div
-              className={`change-pill mono ${benchmark.alpha >= 0 ? 'up' : 'down'}`}
+              className={`change-pill mono ${benchmark.alpha == null ? '' : benchmark.alpha >= 0 ? 'up' : 'down'}`}
               style={{ fontSize: 12, padding: '4px 10px', whiteSpace: 'nowrap', flexShrink: 0 }}
               title="个股区间收益减去基准指数区间收益"
             >
-              Alpha {signed(benchmark.alpha)}%
+              {benchmark.alpha != null ? `Alpha ${signed(benchmark.alpha)}%` : '基准缺失'}
             </div>
           )}
         </div>
@@ -419,14 +419,14 @@ export function CapitalBenchmarkBento({
                   <i className="legend-dot" style={{ background: '#f59e0b' }} />
                   {benchmark.benchmark_name}
                 </span>
-                <strong className={benchmark.index_return >= 0 ? 'up-text' : 'down-text'}>
-                  {signed(benchmark.index_return)}%
+                <strong className={benchmark.index_return == null ? '' : benchmark.index_return >= 0 ? 'up-text' : 'down-text'}>
+                  {benchmark.index_return != null ? `${signed(benchmark.index_return)}%` : '缺失'}
                 </strong>
               </div>
               <div className="flow-tier-cell">
                 <span>超额 Alpha</span>
-                <strong className={benchmark.alpha >= 0 ? 'up-text' : 'down-text'}>
-                  {signed(benchmark.alpha)}%
+                <strong className={benchmark.alpha == null ? '' : benchmark.alpha >= 0 ? 'up-text' : 'down-text'}>
+                  {benchmark.alpha != null ? `${signed(benchmark.alpha)}%` : '—'}
                 </strong>
               </div>
             </div>

@@ -135,7 +135,7 @@ export function PortfolioView({
             <div className="card-title-group">
               <h2>
                 <Briefcase size={17} style={{ color: 'var(--accent)' }} />
-                记一笔持仓（后端 SQLite 持久化）
+                记一笔持仓
               </h2>
               <p>选择股票录入持股数量与成本价，自动计算组合收益与仓位占比</p>
             </div>

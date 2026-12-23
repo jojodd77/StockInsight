@@ -201,6 +201,7 @@ def query_intel(
     source: str = "all",
     sort: str = "time",
     limit: int = 60,
+    before: str | None = None,
 ) -> dict:
     clauses: List[str] = []
     params: List[object] = []
@@ -216,6 +217,22 @@ def query_intel(
         clauses.append("source = ?")
         params.append(source)
 
+    # Filter strictly by anchor cutoff BEFORE applying LIMIT (prevents newer news from pushing out historical news!)
+    future_excluded = 0
+    if before and before.strip():
+        cutoff_norm = normalize_time(before)
+        if cutoff_norm:
+            cutoff_16 = cutoff_norm[:16]
+            base_where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            with closing(connect_intel_db()) as conn_cnt:
+                fut_clause = f"{base_where} {'AND' if base_where else 'WHERE'} published_at != '' AND substr(published_at, 1, 16) > ?"
+                future_excluded = conn_cnt.execute(
+                    f"SELECT COUNT(*) FROM stock_intel {fut_clause}",
+                    [*params, cutoff_16],
+                ).fetchone()[0]
+            clauses.append("published_at != '' AND substr(published_at, 1, 16) <= ?")
+            params.append(cutoff_16)
+
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     order = "ORDER BY hot_score DESC, published_at DESC" if sort == "hot" else "ORDER BY published_at DESC, id DESC"
 
@@ -228,7 +245,7 @@ def query_intel(
             [*params, limit],
         ).fetchall()
 
-    return {"total": total, "items": [dict(r) for r in rows]}
+    return {"total": total, "future_excluded": future_excluded, "items": [dict(r) for r in rows]}
 
 
 def list_subscriptions() -> list[dict]:

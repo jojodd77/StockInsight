@@ -74,13 +74,38 @@ def normalize_query(raw_query: str) -> str:
 
 
 def normalize_time(raw_time: str) -> str:
-    """统一时间为 YYYY-MM-DD HH:MM 格式。"""
-    s = (raw_time or "").strip().replace("T", " ").replace("/", "-")
-    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?", s)
+    """规范化时间为带北京时间时区偏移的 YYYY-MM-DD HH:MM+08:00：
+    - 保留原始时区（如 UTC 'Z'、'+00:00'、'+08:00' 等）并换算为北京时间（UTC+8）；
+    - 无时区信息的中文财经时间按北京时间处理；
+    - 缺失或无法解析的时间返回空字符串（绝不伪造为当前时间）。
+    """
+    raw = (raw_time or "").strip()
+    if not raw:
+        return ""
+    bjt = timezone(timedelta(hours=8))
+
+    # 1. 优先用 ISO-8601 解析（完整保留 Z / +HH:MM / -HH:MM 时区偏移）
+    iso_s = raw.replace("/", "-")
+    if iso_s.endswith(("Z", "z")):
+        iso_s = iso_s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(iso_s)
+        if len(raw) == 10 and dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.tzinfo is None:
+            dt = dt.replace(hour=15, minute=0)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(bjt)
+        else:
+            dt = dt.replace(tzinfo=bjt)
+        return dt.strftime("%Y-%m-%d %H:%M+08:00")
+    except ValueError:
+        pass
+
+    # 2. 兼容常见无时区格式（按北京时间处理）
+    cleaned = raw.replace("T", " ").replace("/", "-")
+    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2})(?::\d{2})?)?", cleaned)
     if m:
-        return f"{m.group(1)} {m.group(2) or '00:00'}"
-    tz = timezone(timedelta(hours=8))
-    return datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+        return f"{m.group(1)} {m.group(2) or '15:00'}+08:00"
+    return ""
 
 
 def make_hash(stock_code: str, cleaned_title: str, pub_time: str) -> str:

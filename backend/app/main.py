@@ -29,6 +29,7 @@ from db import (
 )
 from .provider import STOCKS
 from .fusion_engine import run_multimodal_fusion
+from .strategy_backtest import run_multimodal_backtest
 from .live_market import (
     fetch_live_bars,
     fetch_live_capital_flow,
@@ -171,6 +172,8 @@ def get_stock(code: str, request: Request, mode: str = "mock", provider: MockSto
         return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码，例如 600519。")
     if mode == "live":
         live = fetch_live_stock(code)
+        live_source = "东方财富公开行情（实时）"
+        live_updated = live_timestamp()
         if live is None:
             live_bars = fetch_live_bars(code, limit=5)
             if live_bars and len(live_bars) >= 2:
@@ -190,21 +193,24 @@ def get_stock(code: str, request: Request, mode: str = "mock", provider: MockSto
                     "previous_close": round(prev_v, 2),
                     "change": chg,
                     "change_percent": pct,
-                    "price_type": "live_quote",
+                    "price_type": "live_daily_close",
                     "open": float(last_b["open"]),
                     "high": float(last_b["high"]),
                     "low": float(last_b["low"]),
                     "volume": int(last_b["volume"]),
-                    "market_cap": base.market_cap if base else "—",
-                    "pe_ttm": base.pe_ttm if base else 0.0,
-                    "pb": base.pb if base else 0.0,
-                    "turnover_rate": base.turnover_rate if base else 0.0,
+                    # NEVER stitch mock valuation fields onto live daily close!
+                    "market_cap": "—",
+                    "pe_ttm": 0.0,
+                    "pb": 0.0,
+                    "turnover_rate": 0.0,
                 }
+                live_source = "公开日线收盘（实时报价暂不可用）"
+                live_updated = f"{last_b['date']}T15:00:00+08:00"
         if live is not None:
             return {
                 "data": StockData(**live),
                 "request_id": request.state.request_id,
-                "meta": {"source": "东方财富公开行情（实时）", "updated_at": live_timestamp(), "is_mock": False},
+                "meta": {"source": live_source, "updated_at": live_updated, "is_mock": False},
                 "error": None,
             }
     stock = provider.get(code)
@@ -355,29 +361,38 @@ def benchmark_compare(code: str, request: Request, period: str = "3m", mode: str
     stock_bars = stock_bars[-count:]
     idx_map = {b["date"]: b["close"] for b in (index_bars or [])}
 
-    # Align by trading dates; if index missing (offline mock), synthesize steady index curve
+    # Align strictly by exact trading dates — NEVER synthesize fake index values on missing days!
     aligned = []
     s0 = stock_bars[0]["close"]
-    i0 = None
-    for idx_i, b in enumerate(stock_bars):
-        iv = idx_map.get(b["date"])
-        if iv is None:
-            iv = 3300.0 * (1.0 + 0.0004 * idx_i + 0.006 * (idx_i % 5 - 2) / 2.0)
-        if i0 is None:
-            i0 = iv
+    i0 = idx_map.get(stock_bars[0]["date"])
+    matched_idx_days = 0
+    for b in stock_bars:
         s_pct = round((b["close"] / s0 - 1.0) * 100, 2)
-        i_pct = round((iv / i0 - 1.0) * 100, 2)
-        aligned.append(dict(date=b["date"], stock_pct=s_pct, index_pct=i_pct, alpha=round(s_pct - i_pct, 2)))
+        iv = idx_map.get(b["date"])
+        if iv is not None and i0 is not None and i0 > 0:
+            matched_idx_days += 1
+            i_pct: float | None = round((iv / i0 - 1.0) * 100, 2)
+            alpha_v: float | None = round(s_pct - i_pct, 2)
+        else:
+            i_pct = None
+            alpha_v = None
+        aligned.append(dict(date=b["date"], stock_pct=s_pct, index_pct=i_pct, alpha=alpha_v))
 
     last = aligned[-1]
+    has_reliable_benchmark = (
+        (i0 is not None)
+        and (last["index_pct"] is not None)
+        and (matched_idx_days / max(1, len(stock_bars)) >= 0.8)
+    )
     return {
         "data": {
             "code": code,
             "benchmark_name": idx_name,
             "period": period,
             "stock_return": last["stock_pct"],
-            "index_return": last["index_pct"],
-            "alpha": last["alpha"],
+            "index_return": last["index_pct"] if has_reliable_benchmark else None,
+            "alpha": last["alpha"] if has_reliable_benchmark else None,
+            "has_reliable_benchmark": has_reliable_benchmark,
             "series": aligned,
             "is_mock": is_mock,
         },
@@ -524,16 +539,20 @@ def multimodal_fusion(
             return error
         bars = bars_for(code)
 
-    # Gather off-market intelligence strictly from Stage 2 SQLite DB (auto-fetch EastMoney+CNINFO if empty in live mode)
-    intel_rows = query_intel(query=code, limit=30).get("items", [])
-    if (len(intel_rows) < 3 or refresh_news) and mode == "live":
+    # Filter by anchor_time in SQL BEFORE LIMIT so newer news never crowds out historical news!
+    intel_res = query_intel(query=code, limit=30, before=anchor_time)
+    intel_rows = intel_res.get("items", [])
+    db_future_excluded = int(intel_res.get("future_excluded") or 0)
+    if (len(intel_rows) < 3 or refresh_news) and mode == "live" and not anchor_time:
         try:
             fetch_and_store_intel(code, sources=["eastmoney_news", "cninfo_ann"], limit=10)
-            intel_rows = query_intel(query=code, limit=30).get("items", [])
+            intel_res = query_intel(query=code, limit=30, before=anchor_time)
+            intel_rows = intel_res.get("items", [])
+            db_future_excluded = int(intel_res.get("future_excluded") or 0)
         except Exception:
             pass
 
-    if not intel_rows and code in STOCKS:
+    if not intel_rows and db_future_excluded == 0 and code in STOCKS:
         intel_rows = news_for(code)
 
     payload = run_multimodal_fusion(
@@ -546,13 +565,17 @@ def multimodal_fusion(
         llm_base_url=request.headers.get("x-llm-base-url"),
         llm_model=request.headers.get("x-llm-model"),
     )
+    if db_future_excluded > 0:
+        payload["alignment"]["excluded_future_count"] = (
+            payload["alignment"].get("excluded_future_count", 0) + db_future_excluded
+        )
     payload["is_mock"] = is_mock
 
     return {
         "data": payload,
         "request_id": request.state.request_id,
         "meta": {
-            "source": "Step 4 跨模态融合引擎（场内实算 + 场外情报对齐）" if not is_mock else "Step 4 跨模态融合引擎（模拟行情）",
+            "source": "跨模态融合引擎（实时行情 + 场外情报对齐）" if not is_mock else "跨模态融合引擎（模拟行情）",
             "updated_at": live_timestamp() if not is_mock else MOCK_AS_OF,
             "is_mock": is_mock,
         },
@@ -598,6 +621,86 @@ def create_backtest(body: BacktestInput, request: Request):
     except ValueError as exc:
         return fail(request, 400, "INSUFFICIENT_DATA", str(exc))
     return envelope(request, save_record(body.code, 'backtest', result, now()))
+
+
+class MultimodalBacktestInput(BaseModel):
+    code: str
+    mode: str = "live"
+    start: str = ""
+    end: str = ""
+    capital: float = Field(default=500000, ge=1000, le=100000000)
+    position: float = Field(default=0.8, gt=0, le=1)
+    position_mode: str = "fixed"
+    stop_loss: float = Field(default=0.08, ge=0.01, le=0.5)
+    take_profit: float = Field(default=0.18, ge=0.02, le=2.0)
+    buy_csi_threshold: float = Field(default=55.0, ge=35.0, le=85.0)
+    sell_csi_threshold: float = Field(default=45.0, ge=15.0, le=65.0)
+    fee_bps: float = Field(default=3.0, ge=0, le=100)
+    slippage_bps: float = Field(default=5.0, ge=0, le=100)
+
+
+@api.post("/api/backtests/multimodal")
+def create_multimodal_backtest(body: MultimodalBacktestInput, request: Request):
+    """Step 5: End-to-End Multimodal Signal & Strictly Causal Historical Backtest (vs HS300 & Buy-Hold)."""
+    if not re.fullmatch(r"[0-9]{6}", body.code):
+        return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
+
+    bars = None
+    hs300_bars = None
+    stock_name = STOCKS[body.code].name if body.code in STOCKS else f"A股 {body.code}"
+    is_mock = True
+
+    if body.mode == "live":
+        live_bars = fetch_live_bars(body.code, limit=260)
+        if live_bars:
+            bars = live_bars
+            is_mock = False
+            info = fetch_live_stock(body.code)
+            if info and info.get("name"):
+                stock_name = info["name"]
+            hs300_bars = fetch_live_bars("000300", limit=260, secid_override="1.000300")
+
+    if not bars:
+        error = stock_exists(body.code, request)
+        if error is not None:
+            return error
+        bars = bars_for(body.code)
+
+    bt_before = f"{body.end} 15:00" if body.end else None
+    intel_rows = query_intel(query=body.code, limit=500, before=bt_before).get("items", [])
+    if len(intel_rows) < 3 and body.mode == "live" and not body.end:
+        try:
+            fetch_and_store_intel(body.code, sources=["eastmoney_news", "cninfo_ann"], limit=10)
+            intel_rows = query_intel(query=body.code, limit=500, before=bt_before).get("items", [])
+        except Exception:
+            pass
+    if not intel_rows and body.code in STOCKS:
+        intel_rows = news_for(body.code)
+
+    try:
+        result = run_multimodal_backtest(
+            code=body.code,
+            name=stock_name,
+            bars=bars,
+            raw_news=intel_rows,
+            hs300_bars=hs300_bars,
+            params=body.model_dump(exclude={"code", "mode"}),
+            is_mock=is_mock,
+        )
+    except ValueError as exc:
+        return fail(request, 400, "INSUFFICIENT_DATA", str(exc))
+
+    saved = save_record(body.code, "backtest", result, now())
+    return {
+        "data": saved,
+        "request_id": request.state.request_id,
+        "meta": {
+            "source": "多模态因果回测引擎（真实行情 + 沪深300基准）" if not is_mock else "多模态因果回测引擎（模拟快照）",
+            "updated_at": live_timestamp() if not is_mock else MOCK_AS_OF,
+            "is_mock": is_mock,
+        },
+        "error": None,
+    }
 
 
 @api.get("/api/backtests/{record_id}")
@@ -723,7 +826,7 @@ def intel_list(
     return {
         "data": data,
         "request_id": request.state.request_id,
-        "meta": {"source": "SQLite 真实场外情报库", "updated_at": now(), "is_mock": False},
+        "meta": {"source": "场外公开情报库", "updated_at": now(), "is_mock": False},
         "error": None,
     }
 
@@ -733,7 +836,7 @@ def intel_subscriptions_get(request: Request):
     return {
         "data": list_subscriptions(),
         "request_id": request.state.request_id,
-        "meta": {"source": "SQLite 订阅管理", "updated_at": now(), "is_mock": False},
+        "meta": {"source": "情报订阅管理", "updated_at": now(), "is_mock": False},
         "error": None,
     }
 
@@ -755,7 +858,7 @@ def intel_subscriptions_create(body: SubscriptionInput, request: Request):
     return {
         "data": {"subscription": updated_sub, "fetch_stats": fetch_stats, "subscriptions": subs},
         "request_id": request.state.request_id,
-        "meta": {"source": "SQLite 订阅管理", "updated_at": now(), "is_mock": False},
+        "meta": {"source": "情报订阅管理", "updated_at": now(), "is_mock": False},
         "error": None,
     }
 
@@ -766,7 +869,7 @@ def intel_subscriptions_delete(sub_id: int, request: Request):
     return {
         "data": subs,
         "request_id": request.state.request_id,
-        "meta": {"source": "SQLite 订阅管理", "updated_at": now(), "is_mock": False},
+        "meta": {"source": "情报订阅管理", "updated_at": now(), "is_mock": False},
         "error": None,
     }
 

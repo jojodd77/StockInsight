@@ -88,9 +88,10 @@ export type BenchmarkData = {
   benchmark_name: string;
   period: string;
   stock_return: number;
-  index_return: number;
-  alpha: number;
-  series: { date: string; stock_pct: number; index_pct: number; alpha: number }[];
+  index_return: number | null;
+  alpha: number | null;
+  has_reliable_benchmark?: boolean;
+  series: { date: string; stock_pct: number; index_pct: number | null; alpha: number | null }[];
   is_mock: boolean;
 };
 
@@ -119,7 +120,7 @@ export type MultimodalFusionData = {
     combined_up_prob_pct: number;
     current_price: number;
     ml_5d_price: number;
-    ml_5d_ret_pct: number;
+    ml_5d_ret_pct: number | null;
     path_10d_median_price: number;
     path_10d_low_price: number;
     path_10d_high_price: number;
@@ -127,11 +128,12 @@ export type MultimodalFusionData = {
   };
   ml_model: {
     model_name: string;
+    model_trained?: boolean;
     horizon_days: number;
     train_samples: number;
     l2_alpha: number;
-    pred_up_prob_pct: number;
-    pred_ret_pct: number;
+    pred_up_prob_pct: number | null;
+    pred_ret_pct: number | null;
     pred_target_price: number;
     pred_direction: string;
     feature_weights: {
@@ -144,6 +146,8 @@ export type MultimodalFusionData = {
   alignment: {
     anchor_time: string;
     anchor_date: string;
+    bar_cutoff_date?: string;
+    is_intraday_cutoff?: boolean;
     assertion_passed: boolean;
     assertion_rule: string;
     aligned_news_count: number;
@@ -214,10 +218,12 @@ export type MultimodalFusionData = {
   causal_graph: {
     categories: string[];
     nodes: { id: string; name: string; detail: string; category: number; polarity: number; value: number }[];
-    links: { source: string; target: string; lag_hours: number; intensity: number; hit_rate: number; label: string }[];
+    links: { source: string; target: string; lag_hours: number; intensity: number; label: string }[];
     note: string;
   };
   ablation: {
+    evaluated?: boolean;
+    reason?: string | null;
     folds: {
       fold: string;
       train_range: string;
@@ -227,11 +233,30 @@ export type MultimodalFusionData = {
       market_only: number;
       fusion: number;
     }[];
-    summary: { news_only: number; market_only: number; fusion: number };
-    gain_vs_market: number;
-    gain_vs_news: number;
+    summary: { news_only: number | null; market_only: number | null; fusion: number | null };
+    gain_vs_market: number | null;
+    gain_vs_news: number | null;
   };
   aligned_news: AlignedNewsItem[];
+  trading_signal?: {
+    action: '买入' | '卖出' | '观望';
+    action_en: 'BUY' | 'SELL' | 'HOLD';
+    position_advice: string;
+    reason: string;
+    structured_reasons?: {
+      dimension: string;
+      status: 'bull' | 'bear' | 'neutral';
+      metric: string;
+      detail: string;
+      evidence_ref: string;
+    }[];
+    invalidation_condition?: string;
+    rule_summary: string;
+    stop_loss_ref: number;
+    take_profit_ref: number;
+    tail_risk_ref: number;
+    as_of: string;
+  };
   report: {
     summary: string;
     engine: string;
@@ -316,12 +341,119 @@ export type Backtest = {
   no_trade_reason: string | null;
 };
 
+export type MultimodalBacktestPoint = {
+  date: string;
+  close: number;
+  strategy: number;
+  buy_hold: number;
+  hs300: number | null;
+  strategy_equity: number;
+  buy_hold_equity: number;
+  hs300_equity: number | null;
+  strategy_ret_pct: number;
+  buy_hold_ret_pct: number;
+  hs300_ret_pct: number | null;
+  drawdown_pct: number;
+  csi: number;
+  s_ext: number;
+  ml_prob_pct: number | null;
+  combined_prob_pct: number;
+  news_count: number;
+  news_status: string;
+  position_pct: number;
+  signal: '买入' | '卖出' | '观望';
+  signal_en?: 'BUY' | 'SELL' | 'HOLD';
+  executed: '买入' | '卖出' | null;
+  reason: string;
+};
+
+export type MultimodalBacktestTrade = {
+  action: 'BUY' | 'SELL';
+  action_label: '买入' | '卖出';
+  signal_date: string;
+  date: string;
+  price: number;
+  quantity: number;
+  fee: number;
+  pnl: number | null;
+  pnl_pct: number | null;
+  csi: number;
+  s_ext: number;
+  ml_prob_pct?: number;
+  news_status?: string;
+  reason: string;
+};
+
+export type MultimodalBacktestData = {
+  code: string;
+  name: string;
+  is_mock: boolean;
+  has_real_hs300: boolean;
+  causal_verified: boolean;
+  repro_hash?: string;
+  train_warmup_start?: string;
+  train_warmup_end?: string;
+  unified_engine?: string;
+  start: string;
+  end: string;
+  trading_days?: number;
+  params: {
+    capital: number;
+    position: number;
+    position_mode?: 'fixed' | 'vol_target';
+    stop_loss: number;
+    take_profit: number;
+    buy_csi_threshold: number;
+    sell_csi_threshold: number;
+    fee_bps: number;
+    slippage_bps: number;
+  };
+  latest_signal: {
+    action: '买入' | '卖出' | '观望';
+    date: string;
+    price: number;
+    csi: number;
+    s_ext: number;
+    ml_prob_pct?: number;
+    combined_prob_pct?: number;
+    sentiment_source: string;
+    ma5: number;
+    ma20: number;
+    rsi: number;
+    macd: number;
+    position_advice: string;
+    reason: string;
+  };
+  metrics: {
+    total_return_pct: number;
+    net_profit: number;
+    final_equity: number;
+    annualized_return_pct: number;
+    buy_hold_return_pct: number;
+    hs300_return_pct: number | null;
+    excess_vs_hs300_pct: number | null;
+    excess_vs_buy_hold_pct: number;
+    max_drawdown_pct: number;
+    win_rate_pct: number | null;
+    profit_loss_ratio: number | null;
+    sharpe_ratio: number;
+    trades: number;
+    total_orders: number;
+    total_fees: number;
+    news_coverage_days: number;
+    walkforward_retrains: number;
+  };
+  equity: MultimodalBacktestPoint[];
+  trades: MultimodalBacktestTrade[];
+  risk_alerts: { level: 'high' | 'medium' | 'low' | 'info'; level_label?: string; title: string; detail: string }[];
+};
+
 export type RecordItem = {
   id: string;
   code: string;
   kind: string;
   created_at: string;
-  payload: Analysis | Backtest;
+  payload: Analysis | Backtest | MultimodalBacktestData;
 };
 
 export type Holding = {

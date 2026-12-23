@@ -1,11 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import { money } from '../api';
 
-export function AnimatedNumber({ value, prefix = '' }: { value: number; prefix?: string }) {
+export function AnimatedNumber({
+  value,
+  prefix = '',
+  resetKey,
+}: {
+  value: number;
+  prefix?: string;
+  resetKey?: string;
+}) {
   const [display, setDisplay] = useState(value);
   const prevRef = useRef(value);
+  const keyRef = useRef(resetKey);
 
   useEffect(() => {
+    // Switching to a different stock: snap immediately with ZERO cross-stock interpolation!
+    if (resetKey !== keyRef.current) {
+      keyRef.current = resetKey;
+      prevRef.current = value;
+      setDisplay(value);
+      return;
+    }
+
     const from = prevRef.current;
     const to = value;
     prevRef.current = value;
@@ -29,7 +46,7 @@ export function AnimatedNumber({ value, prefix = '' }: { value: number; prefix?:
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [value]);
+  }, [value, resetKey]);
 
   return (
     <span className="tabular">

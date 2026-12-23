@@ -26,6 +26,7 @@ type Props = {
   dataMode: 'mock' | 'live';
   theme: 'dark' | 'light';
   onNotify?: (msg: string) => void;
+  onOpenBacktest?: () => void;
 };
 
 const QUADRANTS = [
@@ -35,7 +36,7 @@ const QUADRANTS = [
   { id: 'II', title: 'Ⅱ 新闻利好 / 盘面走弱', desc: '检查是否跌破 q25 支撑' },
 ] as const;
 
-export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify }: Props) {
+export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify, onOpenBacktest }: Props) {
   const [data, setData] = useState<MultimodalFusionData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -48,6 +49,8 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
   const pathsElRef = useRef<HTMLDivElement | null>(null);
   const graphElRef = useRef<HTMLDivElement | null>(null);
   const ablationElRef = useRef<HTMLDivElement | null>(null);
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const isDark = theme === 'dark';
 
@@ -65,6 +68,11 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
 
   async function fetchFusion(refreshNews = false, customAnchor?: string) {
     const anchor = customAnchor ?? anchorChoice;
+    const seq = ++reqSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError('');
     try {
@@ -77,21 +85,33 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
         headers['x-llm-base-url'] = llmUrl.trim() || 'https://api.deepseek.com/v1';
         headers['x-llm-model'] = llmModel.trim() || 'deepseek-chat';
       }
-      const res = await api<MultimodalFusionData>(`/api/stocks/${stock.code}/fusion?${qs.toString()}`, { headers });
+      const res = await api<MultimodalFusionData>(`/api/stocks/${stock.code}/fusion?${qs.toString()}`, {
+        headers,
+        signal: controller.signal,
+      });
+      if (seq !== reqSeqRef.current) return;
       setData(res.data);
       if (refreshNews && onNotify) {
         onNotify(`已同步 ${stock.name} 最新场外情报并完成跨模态模型训练与预测`);
       }
     } catch (err) {
+      if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+      // Clear stale previous prediction so a failed query NEVER displays an old date's green checkmark!
+      setData(null);
       setError(err instanceof Error ? err.message : '跨模态融合计算失败');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
     setAnchorChoice('latest');
     void fetchFusion(false, 'latest');
+    return () => {
+      abortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stock.code, dataMode]);
 
@@ -129,7 +149,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
           symbol: 'none',
           lineStyle: { color: '#ef4444', type: 'dashed', width: 1.5 },
           label: {
-            formatter: '预测时点 T_anchor',
+            formatter: '预测锚点',
             color: '#ef4444',
             fontSize: 10.5,
             fontWeight: 600,
@@ -274,7 +294,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
     });
 
     // Aggregate links cleanly so Sankey never has duplicate (source, target) pairs
-    const linkMap = new Map<string, { source: string; target: string; value: number; lag_hours: number; intensity: number; hit_rate: number }>();
+    const linkMap = new Map<string, { source: string; target: string; value: number; lag_hours: number; intensity: number }>();
     for (const l of cg.links) {
       const s = idToName.get(l.source);
       const t = idToName.get(l.target);
@@ -291,7 +311,6 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
           value: Math.max(0.2, l.intensity),
           lag_hours: l.lag_hours,
           intensity: l.intensity,
-          hit_rate: l.hit_rate,
         });
       }
     }
@@ -307,13 +326,12 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
         extraCssText:
           'border-radius:14px;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:0 16px 36px -8px rgba(0,0,0,0.55),inset 0 1px 0 rgba(255,255,255,0.12);padding:10px 13px;max-width:290px;white-space:normal;',
         textStyle: { color: isDark ? '#f8fafc' : '#0f172a', fontSize: 11.5 },
-        formatter: (p: { dataType?: string; name?: string; data?: { source?: string; target?: string; lag_hours?: number; intensity?: number; hit_rate?: number } }) => {
+        formatter: (p: { dataType?: string; name?: string; data?: { source?: string; target?: string; lag_hours?: number; intensity?: number } }) => {
           if (p.dataType === 'edge' && p.data) {
             return [
               `<div style="font-weight:700;margin-bottom:5px;">${p.data.source} → ${p.data.target}</div>`,
-              `<div style="color:${mutedCss};">时间差 Δt：<b style="color:${isDark ? '#f8fafc' : '#0f172a'}">${p.data.lag_hours} 小时</b></div>`,
-              `<div style="color:${mutedCss};">影响强度：<b style="color:#38bdf8">${p.data.intensity}</b></div>`,
-              `<div style="color:${mutedCss};">历史命中率：<b style="color:#34d399">${Math.round((p.data.hit_rate || 0) * 100)}%</b></div>`,
+              `<div style="color:${mutedCss};">时间间隔 Δt：<b style="color:${isDark ? '#f8fafc' : '#0f172a'}">${p.data.lag_hours} 小时</b></div>`,
+              `<div style="color:${mutedCss};">规则关联强度：<b style="color:#38bdf8">${p.data.intensity}</b></div>`,
             ].join('');
           }
           const meta = p.name ? nodeMeta.get(p.name) : null;
@@ -456,7 +474,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
             <h2 style={{ whiteSpace: 'nowrap' }}>
               <Sparkles size={18} style={{ color: 'var(--accent)' }} />
               跨模态融合研判中心
-              <span className="tag-chip live">思路一：决策级后融合</span>
+              <span className="tag-chip live">决策级跨模态融合</span>
               {data && <span className="tag-chip">{data.is_mock ? '模拟行情' : '实时 A 股'}</span>}
             </h2>
             <p>场外新闻时空对齐量化 × 场内 16 路径分布统计 × 波动率门控概率融合</p>
@@ -633,14 +651,20 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
               fontSize: 12,
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--text-primary)', fontWeight: 600 }}>
-              <span className="pulse-dot" />
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-primary)', fontWeight: 600 }}>
+              <ShieldCheck size={14} style={{ color: '#34d399' }} />
               时间对齐校验通过（仅使用预测时点前情报）
             </span>
             <span style={{ display: 'flex', flexWrap: 'wrap', gap: 14, color: 'var(--text-secondary)' }}>
-              <span>截断时点 <strong style={{ color: 'var(--text-primary)' }}>{data.alignment.anchor_time}</strong></span>
+              <span>预测时点 <strong style={{ color: 'var(--text-primary)' }}>{data.alignment.anchor_time}</strong></span>
+              {data.alignment.bar_cutoff_date && (
+                <span>
+                  已完成日线截止 <strong style={{ color: 'var(--text-primary)' }}>{data.alignment.bar_cutoff_date}</strong>
+                  {data.alignment.is_intraday_cutoff ? '（午盘排除当日收盘）' : ''}
+                </span>
+              )}
               <span>已对齐情报 <strong style={{ color: 'var(--accent)' }}>{data.alignment.aligned_news_count}</strong> 条</span>
-              <span>已拦截未来新闻 <strong style={{ color: '#fbbf24' }}>{data.alignment.excluded_future_count}</strong> 条</span>
+              <span>已过滤未来资讯 <strong style={{ color: '#fbbf24' }}>{data.alignment.excluded_future_count}</strong> 条</span>
               <span>历史 K 线 <strong style={{ color: 'var(--text-primary)' }}>{data.alignment.hist_bars_used}</strong> 根</span>
             </span>
           </div>
@@ -655,6 +679,186 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
 
       {data && (
         <>
+          {/* Dedicated Actionable Trading Decision Signal Card (买入 / 卖出 / 观望 + 触发理由) */}
+          {data.trading_signal && (() => {
+            const sig = data.trading_signal;
+            const sigStyle =
+              sig.action === '买入'
+                ? {
+                    color: 'var(--up)',
+                    background: 'rgba(255, 69, 58, 0.16)',
+                    border: '1.5px solid rgba(255, 69, 58, 0.55)',
+                    boxShadow: '0 0 22px -6px rgba(255, 69, 58, 0.55)',
+                  }
+                : sig.action === '卖出'
+                  ? {
+                      color: 'var(--down)',
+                      background: 'rgba(48, 209, 88, 0.16)',
+                      border: '1.5px solid rgba(48, 209, 88, 0.55)',
+                      boxShadow: '0 0 22px -6px rgba(48, 209, 88, 0.55)',
+                    }
+                  : {
+                      color: 'var(--accent)',
+                      background: 'rgba(56, 189, 248, 0.16)',
+                      border: '1.5px solid rgba(56, 189, 248, 0.55)',
+                      boxShadow: '0 0 22px -6px rgba(56, 189, 248, 0.45)',
+                    };
+            return (
+              <section className="glass-card card-pad">
+                <div className="card-header" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
+                  <div className="card-title-group">
+                    <h2>
+                      <Target size={17} style={{ color: 'var(--accent)' }} />
+                      可溯源操作信号与结构化理由
+                      <span className="tag-chip live">BUY / SELL / HOLD</span>
+                    </h2>
+                    <p>{sig.rule_summary}</p>
+                  </div>
+                  {onOpenBacktest && (
+                    <button type="button" className="glass-btn" onClick={onOpenBacktest}>
+                      <BarChart3 size={14} /> 前往「策略回测」检验样本外收益
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(240px, 0.85fr) minmax(0, 1.85fr)',
+                    gap: 14,
+                    alignItems: 'stretch',
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: '14px 18px',
+                      borderRadius: 16,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'center',
+                      gap: 8,
+                      ...sigStyle,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>当前操作信号</span>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{sig.as_of}</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+                      {sig.action === '买入' ? (
+                        <TrendingUp size={26} />
+                      ) : sig.action === '卖出' ? (
+                        <TrendingDown size={26} />
+                      ) : (
+                        <ShieldCheck size={26} />
+                      )}
+                      <span style={{ fontSize: 30, fontWeight: 800, letterSpacing: '0.04em' }}>
+                        {sig.action}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 700,
+                          padding: '2px 9px',
+                          borderRadius: 999,
+                          background: 'rgba(0,0,0,0.24)',
+                          letterSpacing: '0.06em',
+                        }}
+                      >
+                        {sig.action_en}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-primary)', opacity: 0.92 }}>
+                      {sig.position_advice}
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 16,
+                      background: 'var(--bg-glass-subtle)',
+                      border: '1px solid var(--border-glass)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: 13, lineHeight: 1.62, color: 'var(--text-primary)' }}>
+                      <strong style={{ color: 'var(--accent)', marginRight: 6 }}>综合判定理由：</strong>
+                      {sig.reason}
+                    </div>
+                    {sig.invalidation_condition && (
+                      <div style={{ fontSize: 11.5, color: '#fbbf24', lineHeight: 1.5 }}>
+                        {sig.invalidation_condition}
+                      </div>
+                    )}
+                    <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <span>融合情绪 CSI <strong style={{ color: csiColor }}>{data.fusion_score.CSI}</strong></span>
+                      <span>综合上涨概率 <strong style={{ color: 'var(--text-primary)' }}>{data.forecast_headline.combined_up_prob_pct}%</strong></span>
+                      <span>上沿观察位 q75 <strong className="up-text">{money(sig.take_profit_ref)}</strong></span>
+                      <span>防守支撑位 q25 <strong style={{ color: '#fbbf24' }}>{money(sig.stop_loss_ref)}</strong></span>
+                      <span>尾部风险位 q05 <strong className="down-text">{money(sig.tail_risk_ref)}</strong></span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4-Dimension Traceable Structured Rationale Grid */}
+                {sig.structured_reasons && sig.structured_reasons.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                      gap: 10,
+                    }}
+                  >
+                    {sig.structured_reasons.map((item) => {
+                      const accent =
+                        item.status === 'bull'
+                          ? 'var(--up)'
+                          : item.status === 'bear'
+                            ? 'var(--down)'
+                            : 'var(--accent)';
+                      return (
+                        <div
+                          key={item.dimension}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: 12,
+                            background: 'var(--bg-glass-subtle)',
+                            border: '1px solid var(--border-glass)',
+                            borderTop: `2px solid ${accent}`,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 5,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                              {item.dimension}
+                            </span>
+                            <span className="tag-chip mono" style={{ fontSize: 10, padding: '1px 6px' }}>
+                              {item.evidence_ref}
+                            </span>
+                          </div>
+                          <div className="mono" style={{ fontSize: 12, fontWeight: 700, color: accent }}>
+                            {item.metric}
+                          </div>
+                          <div style={{ fontSize: 11, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
+                            {item.detail}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
           {/* Row 0: Plain-Language Forecast Hero Card + Live-Trained Ridge/Logistic ML Model */}
           <section className="bento-quant-row">
             {/* Left: Clear Headline Prediction */}
@@ -684,7 +888,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
                 }}
               >
                 <div className="flow-tier-cell" style={{ padding: '12px 13px' }}>
-                  <span>综合上涨概率</span>
+                  <span>5–10 日综合上涨概率</span>
                   <strong
                     className={data.forecast_headline.combined_up_prob_pct >= 50 ? 'up-text' : 'down-text'}
                     style={{ fontSize: 22 }}
@@ -694,15 +898,24 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
                 </div>
                 <div className="flow-tier-cell" style={{ padding: '12px 13px' }}>
                   <span>5 日 ML 预测目标价</span>
-                  <strong
-                    className={data.forecast_headline.ml_5d_ret_pct >= 0 ? 'up-text' : 'down-text'}
-                    style={{ fontSize: 18 }}
-                  >
-                    {money(data.forecast_headline.ml_5d_price)}
-                  </strong>
-                  <span className={data.forecast_headline.ml_5d_ret_pct >= 0 ? 'up-text' : 'down-text'} style={{ fontSize: 11 }}>
-                    较现价 {signed(data.forecast_headline.ml_5d_ret_pct)}%
-                  </span>
+                  {data.forecast_headline.ml_5d_ret_pct != null ? (
+                    <>
+                      <strong
+                        className={data.forecast_headline.ml_5d_ret_pct >= 0 ? 'up-text' : 'down-text'}
+                        style={{ fontSize: 18 }}
+                      >
+                        {money(data.forecast_headline.ml_5d_price)}
+                      </strong>
+                      <span className={data.forecast_headline.ml_5d_ret_pct >= 0 ? 'up-text' : 'down-text'} style={{ fontSize: 11 }}>
+                        较现价 {signed(data.forecast_headline.ml_5d_ret_pct)}%
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <strong style={{ fontSize: 16, color: 'var(--text-muted)' }}>未训练</strong>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>样本不足（仅规则）</span>
+                    </>
+                  )}
                 </div>
                 <div className="flow-tier-cell" style={{ padding: '12px 13px' }}>
                   <span>10 日预测波动区间</span>
@@ -745,7 +958,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
                   </p>
                 </div>
                 <span className="tag-chip mono">
-                  ML 概率 {data.ml_model.pred_up_prob_pct}%
+                  {data.ml_model.pred_up_prob_pct != null ? `ML 概率 ${data.ml_model.pred_up_prob_pct}%` : 'ML 未训练'}
                 </span>
               </div>
 
@@ -850,23 +1063,23 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
               {/* 4-cell Formula Trace */}
               <div className="flow-tier-grid mono">
                 <div className="flow-tier-cell">
-                  <span>场内得分 Z_in</span>
+                  <span>场内得分</span>
                   <strong className={data.fusion_score.Z_in >= 0 ? 'up-text' : 'down-text'}>
                     {signed(data.fusion_score.Z_in)}
                   </strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>场外得分 Z_ext</span>
+                  <span>场外得分</span>
                   <strong className={data.fusion_score.Z_ext >= 0 ? 'up-text' : 'down-text'}>
                     {signed(data.fusion_score.Z_ext)}
                   </strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>波动门控 gate</span>
+                  <span>波动调节系数</span>
                   <strong style={{ color: 'var(--accent)' }}>{data.fusion_score.vol_gate.toFixed(2)}</strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>多空分歧 D_ext</span>
+                  <span>多空分歧度</span>
                   <strong>{data.external_features.D_ext.toFixed(2)}</strong>
                 </div>
               </div>
@@ -924,7 +1137,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
                     场内未来 16 条候选路径与收益分布
                     <span className="tag-chip">ECharts</span>
                   </h2>
-                  <p>基于 T_anchor 之前历史 K 线生成未来 {data.market_paths.horizon} 步走势，量化上行空间与下行尾部风险</p>
+                  <p>基于预测锚点之前历史 K 线生成未来 {data.market_paths.horizon} 步走势，量化上行空间与下行尾部风险</p>
                 </div>
                 <span className="tag-chip live mono">锚点价 {money(data.market_paths.anchor_price)}</span>
               </div>
@@ -1111,30 +1324,49 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
                     时间滚动对照实验（消融验证）
                     <span className="tag-chip">ECharts</span>
                   </h2>
-                  <p>3 轮严格按时间递增滚动（不随机打乱），验证融合模型相比单模态的方向预测准确率</p>
+                  <p>严格按时间递增滚动（不随机打乱），验证融合模型相比单模态的 5 日方向预测准确率（仅统计实际完成训练的折）</p>
                 </div>
-                <span className={`change-pill mono ${data.ablation.gain_vs_market >= 0 ? 'up' : 'down'}`} style={{ fontSize: 11.5, padding: '4px 10px', whiteSpace: 'nowrap' }}>
-                  融合均值 {data.ablation.summary.fusion}%
+                <span
+                  className={`change-pill mono ${
+                    data.ablation.summary.fusion == null
+                      ? ''
+                      : (data.ablation.gain_vs_market ?? 0) >= 0
+                        ? 'up'
+                        : 'down'
+                  }`}
+                  style={{ fontSize: 11.5, padding: '4px 10px', whiteSpace: 'nowrap' }}
+                >
+                  {data.ablation.summary.fusion != null
+                    ? `融合均值 ${data.ablation.summary.fusion}%`
+                    : '未评估（样本不足）'}
                 </span>
               </div>
 
               <div className="quant-chart-box">
-                <div ref={ablationElRef} style={{ width: '100%', height: 222 }} />
+                {data.ablation.folds.length > 0 ? (
+                  <div ref={ablationElRef} style={{ width: '100%', height: 222 }} />
+                ) : (
+                  <div className="quant-empty" style={{ height: 222 }}>
+                    {data.ablation.reason || '历史样本不足（需 ≥ 35 个交易日），暂未开展滚动对照验证'}
+                  </div>
+                )}
               </div>
 
               <div className="flow-tier-grid bench-kpi-grid mono">
                 <div className="flow-tier-cell">
                   <span>仅场外新闻均值</span>
-                  <strong>{data.ablation.summary.news_only}%</strong>
+                  <strong>{data.ablation.summary.news_only != null ? `${data.ablation.summary.news_only}%` : '未评估'}</strong>
                 </div>
                 <div className="flow-tier-cell">
                   <span>仅场内盘面均值</span>
-                  <strong>{data.ablation.summary.market_only}%</strong>
+                  <strong>{data.ablation.summary.market_only != null ? `${data.ablation.summary.market_only}%` : '未评估'}</strong>
                 </div>
                 <div className="flow-tier-cell">
                   <span>跨模态融合均值</span>
                   <strong style={{ color: 'var(--accent)' }}>
-                    {data.ablation.summary.fusion}% ({signed(data.ablation.gain_vs_market)}%)
+                    {data.ablation.summary.fusion != null
+                      ? `${data.ablation.summary.fusion}% (${signed(data.ablation.gain_vs_market ?? 0)}%)`
+                      : '未评估'}
                   </strong>
                 </div>
               </div>
@@ -1146,11 +1378,11 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify 
             <div className="card-header" style={{ marginBottom: 12 }}>
               <div className="card-title-group">
                 <h2>时空对齐场外新闻量化证据库（共 {data.aligned_news.length} 条）</h2>
-                <p>每条情报均记录发布时间、指数时间衰减权重 decay_w、事件类型、情感极性（-1 至 +1）与影响强度</p>
+                <p>每条情报均记录发布时间、指数时间衰减权重、事件类型、情感极性（-1 至 +1）与影响强度</p>
               </div>
               <div className="mono" style={{ display: 'flex', gap: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
-                <span>窗口情绪 S_ext <strong className={data.external_features.S_ext >= 0 ? 'up-text' : 'down-text'}>{signed(data.external_features.S_ext)}</strong></span>
-                <span>影响强度 I_ext <strong>{data.external_features.I_ext.toFixed(2)}</strong></span>
+                <span>窗口情绪 <strong className={data.external_features.S_ext >= 0 ? 'up-text' : 'down-text'}>{signed(data.external_features.S_ext)}</strong></span>
+                <span>平均影响强度 <strong>{data.external_features.I_ext.toFixed(2)}</strong></span>
               </div>
             </div>
 

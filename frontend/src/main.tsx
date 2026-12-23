@@ -68,6 +68,7 @@ type TabId = 'overview' | 'heatmap' | 'screener' | 'compare' | 'portfolio' | 'in
 const RESEARCH_NAV = [
   { id: 'overview' as const, label: '全景行情', icon: CandlestickChart },
   { id: 'insight' as const, label: '智能研判', icon: Sparkles, badge: 'AI' },
+  { id: 'backtest' as const, label: '策略回测', icon: WalletCards, badge: 'PRO' },
   { id: 'news' as const, label: '市场情报', icon: Newspaper, badge: 'LIVE' },
   { id: 'heatmap' as const, label: '市场热力图', icon: Flame, badge: 'HOT' },
   { id: 'screener' as const, label: '选股雷达', icon: Radar },
@@ -76,7 +77,6 @@ const RESEARCH_NAV = [
 
 const TOOLS_NAV = [
   { id: 'portfolio' as const, label: '模拟持仓', icon: Briefcase, badge: '账本' },
-  { id: 'backtest' as const, label: '策略回测', icon: WalletCards },
   { id: 'tools' as const, label: '股民工具箱', icon: Calculator },
 ];
 
@@ -398,7 +398,7 @@ function App() {
     setDataMode(next);
     modeRef.current = next;
     saveLocal('si-data-mode', next);
-    notify(next === 'live' ? '已切换至实时 A 股行情模式（支持任意 6 位 A 股代码，离线自动降级 Mock）' : '已切换至本地 Mock 演示模式');
+    notify(next === 'live' ? '已切换至实时 A 股行情模式（支持任意 6 位 A 股代码）' : '已切换至模拟快照演示模式');
     if (stock) void lookup(stock.code);
   }
 
@@ -634,7 +634,7 @@ function App() {
                   )}
                   <div className="dropdown-header">
                     <span>{query.trim() ? '匹配结果' : '热门演示个股 · 点击即查'}</span>
-                    <span>FastAPI 实时返回</span>
+                    <span>实时匹配结果</span>
                   </div>
                   <div className="dropdown-list">
                     {filteredCatalog.map((item) => {
@@ -799,7 +799,8 @@ function App() {
                     <span>{stock.industry}板块</span>
                     <span>{stock.market}</span>
                     <span className="mono">
-                      {meta?.is_mock === false ? '实时更新' : '模拟快照'} {meta ? stamp(meta.updated_at) : '—'}
+                      {meta?.source ? `${meta.source} ｜ ` : ''}
+                      {meta?.is_mock === false ? '交易时点' : '模拟快照'} {meta ? stamp(meta.updated_at) : '—'}
                     </span>
                   </div>
                 </div>
@@ -807,7 +808,7 @@ function App() {
                 <div className="hero-price-block">
                   <div className="hero-price-row">
                     <div className={`hero-price ${isUp ? 'up-text' : 'down-text'}`}>
-                      <AnimatedNumber value={stock.price} />
+                      <AnimatedNumber value={stock.price} resetKey={stock.code} />
                     </div>
                     <div className={`change-pill mono ${isUp ? 'up' : 'down'}`}>
                       {isUp ? <ArrowUpRight size={16} /> : <ArrowDownRight size={16} />}
@@ -1018,7 +1019,7 @@ function App() {
             />
           )}
 
-          {/* View 4: Step 4 Cross-Modal Fusion Studio */}
+          {/* View 4: Step 4/5 Cross-Modal Prediction & Trading Signal Studio */}
           {stock && activeTab === 'insight' && (
             <MultimodalFusionStudio
               stock={stock}
@@ -1026,17 +1027,21 @@ function App() {
               dataMode={dataMode}
               theme={theme}
               onNotify={notify}
+              onOpenBacktest={() => setActiveTab('backtest')}
             />
           )}
 
-          {/* View 5: Strategy Backtest Studio */}
+          {/* View 5: Independent Historical Backtest & Daily Replay Studio */}
           {stock && activeTab === 'backtest' && (
             <BacktestStudio
               key={stock.code}
               code={stock.code}
               stockName={stock.name}
+              dataMode={dataMode}
+              theme={theme}
               onNotify={notify}
               onSaved={() => void loadRecords()}
+              onOpenInsight={() => setActiveTab('insight')}
             />
           )}
 
@@ -1056,9 +1061,13 @@ function App() {
           <footer className="app-footer">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
-              股察 StockInsight · 前后端分离金融演示终端（React + FastAPI）
+              股察 StockInsight ｜ 多模态智能金融研究终端
             </span>
-            <span>行情与情报均为后端 Mock 模拟数据，仅供功能演示与研究，不构成投资建议。</span>
+            <span>
+              {meta?.is_mock === false
+                ? `当前报价来源：${meta.source}（${stamp(meta.updated_at)}），仅供学术研究与教学演示，不构成投资建议。`
+                : `当前处于模拟快照回退/演示状态（${meta ? stamp(meta.updated_at) : '离线快照'}），仅供功能演示与教学研究，不构成投资建议。`}
+            </span>
           </footer>
         </main>
       </div>
@@ -1068,7 +1077,7 @@ function App() {
         <Modal title="已保存的研究与回测记录" onClose={() => setModal(null)}>
           {records.length === 0 ? (
             <p style={{ margin: '12px 0', color: 'var(--text-muted)', fontSize: 13.5, textAlign: 'center' }}>
-              暂无历史记录。在「智能研判」保存报告或在「策略回测」运行回测后将自动保存在后端 SQLite 数据库中。
+              暂无历史记录。在「智能研判」或「策略回测」运行分析后将自动保存记录。
             </p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
