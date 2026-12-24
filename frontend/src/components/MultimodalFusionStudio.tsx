@@ -16,6 +16,7 @@ import {
   Target,
   TrendingDown,
   TrendingUp,
+  Users,
   X,
 } from 'lucide-react';
 import { api, money, signed, type Bar, type MultimodalFusionData, type Stock } from '../api';
@@ -1176,6 +1177,134 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
               </div>
             </article>
           </section>
+
+          {/* Row 1.5: 36-Agent Heterogeneous Market Swarm Blind-Voting & Statistical Consensus */}
+          {data.market_swarm && (
+            <section className="glass-card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <div className="card-title-group">
+                  <h2>
+                    <Users size={16} style={{ color: 'var(--accent)' }} />
+                    异构群体盲投统计（Market Swarm 共识与分歧）
+                    <span className="tag-chip mono">{data.market_swarm.agent_count} 角色独立盲投</span>
+                    <span
+                      className="tag-chip"
+                      style={{
+                        color:
+                          data.market_swarm.regime_tone === 'bull'
+                            ? 'var(--up)'
+                            : data.market_swarm.regime_tone === 'bear'
+                            ? 'var(--down)'
+                            : 'var(--accent)',
+                      }}
+                    >
+                      {data.market_swarm.regime}
+                    </span>
+                  </h2>
+                  <p>6 类交易风格 × 3 档观察周期 × 2 档风险偏好独立盲投，确定性计算净共识、意见熵、多空极化与风控限仓</p>
+                </div>
+                <span className="tag-chip mono">风控仓位上限 {data.market_swarm.risk_budget_p_max_pct}%</span>
+              </div>
+
+              {/* Stacked BUY / HOLD / SELL Consensus Bar */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div
+                  className="mono"
+                  style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-secondary)' }}
+                >
+                  <span className="up-text" style={{ fontWeight: 700 }}>
+                    看多 BUY {data.market_swarm.p_buy_pct}%（{data.market_swarm.buy_count} 票）
+                  </span>
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
+                    观望 HOLD {data.market_swarm.p_hold_pct}%（{data.market_swarm.hold_count} 票）
+                  </span>
+                  <span className="down-text" style={{ fontWeight: 700 }}>
+                    看空 SELL {data.market_swarm.p_sell_pct}%（{data.market_swarm.sell_count} 票）
+                  </span>
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    height: 10,
+                    borderRadius: 999,
+                    overflow: 'hidden',
+                    background: 'var(--bg-pill)',
+                    border: '1px solid var(--border-glass)',
+                  }}
+                >
+                  <div style={{ width: `${data.market_swarm.p_buy_pct}%`, background: 'var(--up)', transition: 'width 0.35s ease' }} />
+                  <div
+                    style={{
+                      width: `${data.market_swarm.p_hold_pct}%`,
+                      background: isDark ? 'rgba(148,163,184,0.45)' : 'rgba(100,116,139,0.35)',
+                      transition: 'width 0.35s ease',
+                    }}
+                  />
+                  <div style={{ width: `${data.market_swarm.p_sell_pct}%`, background: 'var(--down)', transition: 'width 0.35s ease' }} />
+                </div>
+              </div>
+
+              {/* 4 Statistical Operators (Net Consensus, Entropy, Polarization, Risk-Budget Cap) */}
+              <div className="flow-tier-grid mono">
+                <div className="flow-tier-cell">
+                  <span>加权净共识 μ</span>
+                  <strong className={data.market_swarm.mu_swarm >= 0.15 ? 'up-text' : data.market_swarm.mu_swarm <= -0.15 ? 'down-text' : ''}>
+                    {data.market_swarm.mu_swarm >= 0 ? `+${data.market_swarm.mu_swarm.toFixed(3)}` : data.market_swarm.mu_swarm.toFixed(3)}
+                  </strong>
+                </div>
+                <div className="flow-tier-cell">
+                  <span>归一化意见熵 H</span>
+                  <strong>{data.market_swarm.h_norm.toFixed(3)}</strong>
+                </div>
+                <div className="flow-tier-cell">
+                  <span>多空极化度 Polar</span>
+                  <strong style={{ color: data.market_swarm.polar >= 0.55 ? '#f59e0b' : 'var(--text-primary)' }}>
+                    {data.market_swarm.polar.toFixed(3)}
+                  </strong>
+                </div>
+                <div className="flow-tier-cell">
+                  <span>稳健仓位 / 风控上限</span>
+                  <strong style={{ color: 'var(--accent)' }}>
+                    {data.market_swarm.trimmed_target_pos_pct}% / {data.market_swarm.risk_budget_p_max_pct}%
+                  </strong>
+                </div>
+              </div>
+
+              {/* 6 Archetypes Breakdown (3 x 2 Balanced Grid) */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+                {data.market_swarm.archetypes.map((a) => (
+                  <div
+                    key={a.archetype}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'var(--bg-glass-subtle)',
+                      border: '1px solid var(--border-glass)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>{a.archetype}</strong>
+                      <span
+                        className={`mono ${a.net_consensus >= 0.15 ? 'up-text' : a.net_consensus <= -0.15 ? 'down-text' : ''}`}
+                        style={{ fontSize: 11.5, fontWeight: 700 }}
+                      >
+                        {a.net_consensus >= 0 ? `+${a.net_consensus.toFixed(2)}` : a.net_consensus.toFixed(2)}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>特征视野：{a.feature_mask}</div>
+                    <div className="mono" style={{ display: 'flex', gap: 10, fontSize: 11, color: 'var(--text-secondary)' }}>
+                      <span className="up-text">买 {a.buy_count}</span>
+                      <span>观 {a.hold_count}</span>
+                      <span className="down-text">卖 {a.sell_count}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Row 2: Multi-Role AI Debate on Shared Read-Only Evidence (Slide 11) */}
           <section className="glass-card card-pad">

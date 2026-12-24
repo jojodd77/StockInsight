@@ -215,6 +215,32 @@ export type MultimodalFusionData = {
     bear: { role: string; stance: string; evidence_ids: string[]; arguments: string[] };
     judge: { role: string; bull_weight: number; bear_weight: number; verdict: string; conditions: string[] };
   };
+  market_swarm?: {
+    agent_count: number;
+    protocol: string;
+    as_of: string;
+    mu_swarm: number;
+    h_norm: number;
+    polar: number;
+    p_buy_pct: number;
+    p_hold_pct: number;
+    p_sell_pct: number;
+    buy_count: number;
+    hold_count: number;
+    sell_count: number;
+    trimmed_target_pos_pct: number;
+    risk_budget_p_max_pct: number;
+    regime: string;
+    regime_tone: 'bull' | 'bear' | 'neutral';
+    archetypes: {
+      archetype: string;
+      feature_mask: string;
+      buy_count: number;
+      hold_count: number;
+      sell_count: number;
+      net_consensus: number;
+    }[];
+  };
   causal_graph: {
     categories: string[];
     nodes: { id: string; name: string; detail: string; category: number; polarity: number; value: number }[];

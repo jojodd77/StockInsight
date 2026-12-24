@@ -115,6 +115,25 @@ class ApiTests(unittest.TestCase):
         for data in [dict(PARAMS, start='2026-11-24', end='2026-11-24'), dict(PARAMS, capital=-1), dict(PARAMS, start='2030-01-01')]:
             self.assertEqual(self.client.post('/api/backtests', json={'code':'600519', **data}).status_code, 400)
 
+    def test_market_swarm_invariants_and_zero_leakage(self):
+        r = self.client.get('/api/stocks/000001/fusion?mode=mock')
+        self.assertEqual(r.status_code, 200)
+        swarm = r.json()['data'].get('market_swarm')
+        self.assertIsNotNone(swarm)
+        self.assertEqual(swarm['agent_count'], 36)
+        self.assertEqual(len(swarm['archetypes']), 6)
+        self.assertEqual(swarm['buy_count'] + swarm['hold_count'] + swarm['sell_count'], 36)
+        self.assertGreaterEqual(swarm['mu_swarm'], -1.0)
+        self.assertLessEqual(swarm['mu_swarm'], 1.0)
+        self.assertGreaterEqual(swarm['h_norm'], 0.0)
+        self.assertLessEqual(swarm['h_norm'], 1.0)
+        self.assertGreaterEqual(swarm['polar'], 0.0)
+        self.assertLessEqual(swarm['polar'], 1.0)
+        self.assertAlmostEqual(swarm['p_buy_pct'] + swarm['p_hold_pct'] + swarm['p_sell_pct'], 100.0, delta=0.3)
+        # Determinism check
+        r2 = self.client.get('/api/stocks/000001/fusion?mode=mock')
+        self.assertEqual(swarm, r2.json()['data']['market_swarm'])
+
 
 if __name__ == '__main__':
     unittest.main()

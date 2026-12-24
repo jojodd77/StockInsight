@@ -791,6 +791,246 @@ def _run_walkforward_ablation(code: str, bars: list[dict], news_series: list[dic
     }
 
 
+def _compute_market_swarm(
+    hist_bars: list[dict],
+    u_win: dict,
+    market_paths: dict,
+    ml_model: dict,
+    anchor_str: str,
+) -> dict:
+    """36-agent heterogeneous Market Swarm blind-voting & statistical consensus engine (PPT Step 5 Slides 7, 9, 12, 13).
+    - Strictly causal: reads ONLY hist_bars (t <= T_anchor), u_win (pub_time <= T_anchor), market_paths, ml_model.
+    - 6 archetypes x 3 observation horizons x 2 risk aversions = 36 independent agents with local feature masks.
+    - Computes exact weighted net consensus (mu_swarm), normalized opinion entropy (H_norm),
+      bull-bear polarization (Polar = 4 * P_buy * P_sell), trimmed target position & risk-budget p_max.
+    """
+    n = len(hist_bars)
+    last_bar = hist_bars[-1]
+    c_now = float(last_bar["close"])
+    ma5 = float(last_bar.get("ma5") or c_now)
+    ma20 = float(last_bar.get("ma20") or c_now)
+    rsi = float(last_bar.get("rsi14") if last_bar.get("rsi14") is not None else 50.0)
+    macd_h = float(last_bar.get("macd_hist") or 0.0)
+
+    # Historical multi-horizon returns strictly <= T_anchor
+    def _ret_lb(lb: int) -> float:
+        idx = max(0, n - 1 - lb)
+        c0 = float(hist_bars[idx]["close"]) or c_now
+        return (c_now - c0) / c0 if c0 > 0 else 0.0
+
+    ret5 = _ret_lb(5)
+    ret20 = _ret_lb(20)
+    ret60 = _ret_lb(60)
+    vols20 = [float(b.get("volume") or 0.0) for b in hist_bars[max(0, n - 20):]]
+    avg_vol20 = sum(vols20) / max(1, len(vols20))
+    vol_ratio = (float(last_bar.get("volume") or 0.0) / avg_vol20) if avg_vol20 > 0 else 1.0
+
+    st = market_paths["stats"]
+    mu_ret = float(st["mu_ret"])
+    sigma_vol = max(0.005, float(st["sigma_vol"]))
+    p_up = float(st["p_up_kit"])
+    q05_pct = float(st["q05_pct"]) / 100.0
+    q75_pct = float(st["q75_pct"]) / 100.0
+
+    s_ext = float(u_win.get("S_ext") or 0.0)
+    i_ext = float(u_win.get("I_ext") or 0.0)
+    d_ext = float(u_win.get("D_ext") or 0.0)
+    news_cnt = int(u_win.get("news_count") or 0)
+
+    ml_trained = bool(ml_model.get("model_trained"))
+    ml_prob = (float(ml_model["pred_up_prob_pct"]) / 100.0) if (ml_trained and ml_model.get("pred_up_prob_pct") is not None) else None
+
+    archetypes = [
+        ("趋势价值派", "MA5/MA20 均线与中期路径收益"),
+        ("量化动量派", "MACD 动能、RSI 与夏普收益比"),
+        ("事件驱动派", "场外对齐情绪、影响强度与量比"),
+        ("风控防守派", "尾部风险 q05、波动率与分歧度"),
+        ("逆向博弈派", "RSI 超买超卖与分位偏离均值回归"),
+        ("模型因子派", "跨模态 ML 概率与路径中位胜率"),
+    ]
+    horizons = [
+        ("短线(5日)", 5, ret5),
+        ("波段(20日)", 20, ret20),
+        ("中线(60日)", 60, ret60),
+    ]
+    risk_profiles = [
+        ("低风险厌恶", 0.25, 0.14, 0.85),
+        ("高风险厌恶", 0.75, 0.26, 0.55),
+    ]
+
+    votes: list[dict] = []
+    arch_buckets: dict[str, dict] = {
+        name: {
+            "archetype": name,
+            "feature_mask": mask,
+            "buy_count": 0,
+            "hold_count": 0,
+            "sell_count": 0,
+            "net_sum": 0.0,
+            "w_sum": 0.0,
+        }
+        for name, mask in archetypes
+    }
+
+    idx_counter = 0
+    for arch_name, feat_mask in archetypes:
+        for h_label, h_days, h_ret in horizons:
+            for r_label, gamma, thr, max_pos in risk_profiles:
+                idx_counter += 1
+                # Local feature-masked score in [-1, +1]
+                if arch_name == "趋势价值派":
+                    ma_gap = (ma5 - ma20) / ma20 if ma20 > 0 else 0.0
+                    raw_s = math.tanh(ma_gap * 14.0 + h_ret * 4.5 + mu_ret * 6.0)
+                    base_conf = 0.72
+                elif arch_name == "量化动量派":
+                    sharpe_sig = mu_ret / (sigma_vol * math.sqrt(max(1, h_days)) + 1e-6)
+                    raw_s = math.tanh(sharpe_sig * 1.1 + macd_h * 0.45 + (rsi - 50.0) / 38.0)
+                    base_conf = 0.74
+                elif arch_name == "事件驱动派":
+                    if news_cnt == 0:
+                        raw_s = 0.0
+                        base_conf = 0.42
+                    else:
+                        vol_boost = min(1.35, max(0.75, vol_ratio))
+                        horizon_decay = 1.0 if h_days == 5 else (0.75 if h_days == 20 else 0.50)
+                        raw_s = math.tanh(s_ext * (0.65 + 0.7 * i_ext) * vol_boost * horizon_decay * 2.2)
+                        base_conf = min(0.90, 0.55 + 0.30 * i_ext)
+                elif arch_name == "风控防守派":
+                    # Penalizes high volatility, heavy left tail q05, and high news divergence
+                    tail_pen = max(0.0, -q05_pct - 0.04) * 8.0
+                    vol_pen = max(0.0, sigma_vol - 0.022) * 28.0
+                    div_pen = d_ext * 0.55
+                    raw_s = math.tanh((p_up - 0.5) * 2.4 + q75_pct * 3.0 - (tail_pen + vol_pen + div_pen) * (0.7 + gamma))
+                    base_conf = 0.76
+                elif arch_name == "逆向博弈派":
+                    # Mean-reversion: buys oversold RSI < 42 / deep dip, sells overbought RSI > 64 / spike
+                    rsi_rev = (50.0 - rsi) / 26.0
+                    ret_rev = -h_ret * 4.2
+                    raw_s = math.tanh(rsi_rev * 0.85 + ret_rev * 0.65)
+                    base_conf = 0.62
+                else:  # 模型因子派
+                    if ml_prob is not None:
+                        raw_s = math.tanh((ml_prob - 0.5) * 4.2 + (p_up - 0.5) * 1.6)
+                        base_conf = 0.80
+                    else:
+                        raw_s = math.tanh((p_up - 0.5) * 2.2 + mu_ret * 5.0)
+                        base_conf = 0.50
+
+                # Independent blind vote decision
+                if raw_s >= thr:
+                    action = 1
+                elif raw_s <= -thr:
+                    action = -1
+                else:
+                    action = 0
+
+                conf = round(max(0.35, min(0.95, base_conf * (0.75 + 0.25 * abs(raw_s)))), 3)
+                weight = round(1.0 / (1.0 + 0.2 * gamma), 3)
+                target_pos = round(max(0.0, min(max_pos, max_pos * abs(raw_s))) if action == 1 else 0.0, 3)
+
+                votes.append({
+                    "agent_id": f"SWARM_{idx_counter:02d}",
+                    "archetype": arch_name,
+                    "horizon": h_label,
+                    "risk_profile": r_label,
+                    "action": action,
+                    "confidence": conf,
+                    "weight": weight,
+                    "target_pos": target_pos,
+                })
+
+                bk = arch_buckets[arch_name]
+                if action == 1:
+                    bk["buy_count"] += 1
+                elif action == -1:
+                    bk["sell_count"] += 1
+                else:
+                    bk["hold_count"] += 1
+                eff = weight * conf
+                bk["net_sum"] += eff * action
+                bk["w_sum"] += eff
+
+    # Exact PPT Slide 12 Statistical Operators
+    eff_weights = [v["weight"] * v["confidence"] for v in votes]
+    total_eff = sum(eff_weights) or 1.0
+    norm_w = [w / total_eff for w in eff_weights]
+
+    mu_swarm = sum(norm_w[i] * votes[i]["action"] for i in range(len(votes)))
+    p_buy = sum(norm_w[i] for i in range(len(votes)) if votes[i]["action"] == 1)
+    p_hold = sum(norm_w[i] for i in range(len(votes)) if votes[i]["action"] == 0)
+    p_sell = sum(norm_w[i] for i in range(len(votes)) if votes[i]["action"] == -1)
+
+    entropy_raw = 0.0
+    for pk in (p_buy, p_hold, p_sell):
+        if pk > 1e-12:
+            entropy_raw -= pk * math.log(pk)
+    h_norm = max(0.0, min(1.0, entropy_raw / math.log(3.0)))
+    polar = max(0.0, min(1.0, 4.0 * p_buy * p_sell))
+
+    # PPT Slide 13 Risk-Budget Dynamic Position Cap:
+    # p_max = |mu_swarm| * (1 - alpha * Polar) * (1 - beta * H_norm) * min(1, sigma_target / sigma_vol)
+    vol_scale = min(1.0, 0.020 / max(0.008, sigma_vol))
+    p_max_risk_budget = abs(mu_swarm) * (1.0 - 0.50 * polar) * (1.0 - 0.40 * h_norm) * vol_scale
+    p_max_risk_budget = max(0.0, min(0.95, p_max_risk_budget))
+
+    # 10% Trimmed mean of active buy target positions
+    sorted_pos = sorted(v["target_pos"] for v in votes)
+    trim_k = max(1, len(sorted_pos) // 10)
+    trimmed_slice = sorted_pos[trim_k:-trim_k] if len(sorted_pos) > 2 * trim_k else sorted_pos
+    trimmed_pos = sum(trimmed_slice) / max(1, len(trimmed_slice))
+
+    # Phase diagram regime (PPT Slide 13)
+    if polar >= 0.55:
+        regime = "多空极化（高分歧观望/降仓）"
+        regime_tone = "neutral"
+    elif abs(mu_swarm) < 0.15:
+        regime = "弱共识观望区"
+        regime_tone = "neutral"
+    elif mu_swarm >= 0.15:
+        regime = "多头主导共识"
+        regime_tone = "bull"
+    else:
+        regime = "空头主导风控区"
+        regime_tone = "bear"
+
+    archetype_summary = []
+    for name, _ in archetypes:
+        bk = arch_buckets[name]
+        net = (bk["net_sum"] / bk["w_sum"]) if bk["w_sum"] > 0 else 0.0
+        archetype_summary.append({
+            "archetype": bk["archetype"],
+            "feature_mask": bk["feature_mask"],
+            "buy_count": bk["buy_count"],
+            "hold_count": bk["hold_count"],
+            "sell_count": bk["sell_count"],
+            "net_consensus": round(net, 3),
+        })
+
+    buy_votes = sum(1 for v in votes if v["action"] == 1)
+    hold_votes = sum(1 for v in votes if v["action"] == 0)
+    sell_votes = sum(1 for v in votes if v["action"] == -1)
+
+    return {
+        "agent_count": len(votes),
+        "protocol": "共享只读快照 → 局部特征掩码 → 36 角色独立盲投 → 确定性统计聚合",
+        "as_of": anchor_str,
+        "mu_swarm": round(mu_swarm, 3),
+        "h_norm": round(h_norm, 3),
+        "polar": round(polar, 3),
+        "p_buy_pct": round(p_buy * 100.0, 1),
+        "p_hold_pct": round(p_hold * 100.0, 1),
+        "p_sell_pct": round(p_sell * 100.0, 1),
+        "buy_count": buy_votes,
+        "hold_count": hold_votes,
+        "sell_count": sell_votes,
+        "trimmed_target_pos_pct": round(trimmed_pos * 100.0, 1),
+        "risk_budget_p_max_pct": round(p_max_risk_budget * 100.0, 1),
+        "regime": regime,
+        "regime_tone": regime_tone,
+        "archetypes": archetype_summary,
+    }
+
+
 def _optional_llm_summary(
     code: str,
     name: str,
@@ -1203,11 +1443,15 @@ def run_multimodal_fusion(
         + (f"（规则概率 {fusion_score['P_fusion_pct']}% / 5 日 ML 概率 {ml_model['pred_up_prob_pct']}%）" if ml_trained else "（规则信号，ML未训练）")
     )
 
+    # 9b. 36-Agent Heterogeneous Market Swarm Blind-Voting & Statistical Consensus (PPT Step 5)
+    market_swarm = _compute_market_swarm(hist_bars, u_win, market_paths, ml_model, anchor_str)
+
     # Assemble base result
     result = {
         "code": code,
         "name": name,
         "trading_signal": trading_signal,
+        "market_swarm": market_swarm,
         "forecast_headline": {
             "verdict": headline_verdict,
             "tone": headline_tone,
