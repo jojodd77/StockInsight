@@ -39,6 +39,12 @@ def now_str() -> str:
     return datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _now_bj_cutoff_16() -> str:
+    """Current Beijing time (+15 min tolerance) as YYYY-MM-DD HH:MM to filter future calendar reminders."""
+    tz = timezone(timedelta(hours=8))
+    return (datetime.now(tz) + timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
+
+
 def get_db_path() -> Path:
     default_path = _BACKEND_DIR / "data" / "research.sqlite3"
     return Path(os.getenv("STOCKINSIGHT_DB", str(default_path)))
@@ -106,6 +112,7 @@ def save_intel_items(query: str, raw_items: Iterable[RawIntelItem]) -> dict:
     """清洗并幂等写入 SQLite，返回本次统计（fetched / inserted / skipped）。"""
     q = normalize_query(query)
     fetched_at = now_str()
+    now_cutoff_16 = _now_bj_cutoff_16()
     fetched = 0
     inserted = 0
     skipped = 0
@@ -116,6 +123,10 @@ def save_intel_items(query: str, raw_items: Iterable[RawIntelItem]) -> dict:
             c_title = clean_title(item.title)
             c_body = clean_text(item.raw_content)
             pub = normalize_time(item.published_at)
+            # Filter out future-dated scheduled calendar reminders (e.g., "2027-04-26 拟披露年报")
+            if pub and pub[:16] > now_cutoff_16:
+                skipped += 1
+                continue
             digest = make_hash(q, c_title, pub)
             hot = compute_hot_score(q, c_title, item.source, pub)
             cur = conn.execute(
@@ -232,6 +243,11 @@ def query_intel(
                 ).fetchone()[0]
             clauses.append("published_at != '' AND substr(published_at, 1, 16) <= ?")
             params.append(cutoff_16)
+    else:
+        # Exclude future-dated scheduled calendar reminders (e.g. next year's annual report schedule)
+        now_cutoff_16 = _now_bj_cutoff_16()
+        clauses.append("(published_at = '' OR substr(published_at, 1, 16) <= ?)")
+        params.append(now_cutoff_16)
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     order = "ORDER BY hot_score DESC, published_at DESC" if sort == "hot" else "ORDER BY published_at DESC, id DESC"
