@@ -6,10 +6,12 @@ const DONUT_COLORS = ['#38bdf8', '#ff4d5a', '#fbbf24', '#c084fc', '#2dd4a0', '#f
 
 export function PortfolioView({
   catalog,
+  dataMode = 'live',
   onSelectStock,
   onNotify,
 }: {
   catalog: CatalogStock[];
+  dataMode?: 'mock' | 'live';
   onSelectStock: (code: string) => void;
   onNotify: (msg: string) => void;
 }) {
@@ -17,13 +19,13 @@ export function PortfolioView({
   const [loading, setLoading] = useState(true);
   const [code, setCode] = useState(catalog[0]?.code || '600519');
   const [shares, setShares] = useState(300);
-  const [avgCost, setAvgCost] = useState(() => catalog[0]?.price || 1488);
+  const [avgCost, setAvgCost] = useState(() => catalog[0]?.price || 1500);
   const [saving, setSaving] = useState(false);
 
   async function refresh() {
     setLoading(true);
     try {
-      const res = await api<Holding[]>('/api/portfolio');
+      const res = await api<Holding[]>(`/api/portfolio?mode=${dataMode}`);
       setHoldings(res.data);
     } catch {
       // handled gracefully
@@ -34,7 +36,7 @@ export function PortfolioView({
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [dataMode]);
 
   function handleCodeChange(nextCode: string) {
     setCode(nextCode);
@@ -48,7 +50,7 @@ export function PortfolioView({
     setSaving(true);
     try {
       const match = catalog.find((s) => s.code === code);
-      const res = await api<Holding[]>('/api/portfolio', {
+      const res = await api<Holding[]>(`/api/portfolio?mode=${dataMode}`, {
         method: 'POST',
         body: JSON.stringify({
           code,
@@ -69,7 +71,7 @@ export function PortfolioView({
 
   async function handleDelete(targetCode: string) {
     try {
-      const res = await api<Holding[]>(`/api/portfolio/${targetCode}`, { method: 'DELETE' });
+      const res = await api<Holding[]>(`/api/portfolio/${targetCode}?mode=${dataMode}`, { method: 'DELETE' });
       setHoldings(res.data);
       onNotify(`已清仓移除 ${targetCode}`);
     } catch (err) {

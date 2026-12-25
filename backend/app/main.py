@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import re
@@ -237,21 +238,79 @@ def stock_exists(code: str, request: Request):
     return None
 
 
+def _live_catalog_item(stock) -> tuple[dict, bool]:
+    live_s = fetch_live_stock(stock.code)
+    live_bars = fetch_live_bars(stock.code)
+    is_live = live_s is not None or bool(live_bars)
+    if live_s is not None:
+        base = dict(live_s)
+        base.setdefault("industry", stock.industry)
+        base.setdefault("market", stock.market)
+    elif live_bars:
+        last_close = float(live_bars[-1]["close"])
+        prev_close = float(live_bars[-2]["close"]) if len(live_bars) >= 2 else last_close
+        base = {
+            **vars(stock),
+            "price": round(last_close, 2),
+            "previous_close": round(prev_close, 2),
+            "market_cap": "",
+            "pe_ttm": 0.0,
+            "pb": 0.0,
+            "turnover_rate": 0.0,
+        }
+    else:
+        base = {**vars(stock)}
+    price = float(base.get("price") or 0.0)
+    prev = float(base.get("previous_close") or price or 1.0)
+    change = round(price - prev, 2)
+    change_percent = round((price / prev - 1) * 100, 2) if prev else 0.0
+    recent_bars = (live_bars[-20:] if live_bars else bars_for(stock.code)[-20:])
+    sparkline = [b["close"] for b in recent_bars]
+    return {
+        **base,
+        "change": change,
+        "change_percent": change_percent,
+        "sparkline": sparkline,
+    }, is_live
+
+
 # Static search route must be registered before /stocks/{code}.
 @api.get("/api/stocks/search")
-def search_stocks(request: Request, q: str = ""):
+def search_stocks(request: Request, q: str = "", mode: str = "mock"):
     term = q.strip().lower()
+    matched = [
+        stock
+        for stock in STOCKS.values()
+        if not term or term in f"{stock.code} {stock.name} {stock.industry}".lower()
+    ]
+    if mode == "live":
+        if matched:
+            with ThreadPoolExecutor(max_workers=min(8, len(matched))) as pool:
+                results = list(pool.map(_live_catalog_item, matched))
+        else:
+            results = []
+        items = [item for item, _ in results]
+        any_live = any(flag for _, flag in results)
+        return {
+            "data": items,
+            "request_id": request.state.request_id,
+            "meta": {
+                "source": "东方财富 / 腾讯财经公开实时行情" if any_live else "StockInsight 本地快照（实时源暂不可用）",
+                "updated_at": live_timestamp(),
+                "is_mock": not any_live,
+            },
+            "error": None,
+        }
     items = []
-    for stock in STOCKS.values():
-        if not term or term in f'{stock.code} {stock.name} {stock.industry}'.lower():
-            recent_bars = bars_for(stock.code)[-20:]
-            sparkline = [b['close'] for b in recent_bars]
-            items.append({
-                **vars(stock),
-                "change": round(stock.price - stock.previous_close, 2),
-                "change_percent": round((stock.price / stock.previous_close - 1) * 100, 2),
-                "sparkline": sparkline,
-            })
+    for stock in matched:
+        recent_bars = bars_for(stock.code)[-20:]
+        sparkline = [b['close'] for b in recent_bars]
+        items.append({
+            **vars(stock),
+            "change": round(stock.price - stock.previous_close, 2),
+            "change_percent": round((stock.price / stock.previous_close - 1) * 100, 2),
+            "sparkline": sparkline,
+        })
     return envelope(request, items)
 
 
@@ -714,9 +773,63 @@ def records(request: Request, code: str | None = None):
     return envelope(request, read_records(code))
 
 
+def _live_screener_item(item: dict) -> tuple[dict, bool]:
+    code = item["code"]
+    live_s = fetch_live_stock(code)
+    live_bars = fetch_live_bars(code)
+    is_live = live_s is not None or bool(live_bars)
+    out = dict(item)
+    if live_s is not None:
+        price = float(live_s.get("price") or out["price"])
+        prev = float(live_s.get("previous_close") or price or 1.0)
+        out["price"] = round(price, 2)
+        out["change_percent"] = round((price / prev - 1) * 100, 2) if prev else 0.0
+        out["pe_ttm"] = float(live_s.get("pe_ttm") or 0.0)
+        out["pb"] = float(live_s.get("pb") or 0.0)
+        out["turnover_rate"] = float(live_s.get("turnover_rate") or 0.0)
+        out["market_cap"] = str(live_s.get("market_cap") or "")
+    elif live_bars:
+        price = float(live_bars[-1]["close"])
+        prev = float(live_bars[-2]["close"]) if len(live_bars) >= 2 else price
+        out["price"] = round(price, 2)
+        out["change_percent"] = round((price / prev - 1) * 100, 2) if prev else 0.0
+        out["pe_ttm"] = 0.0
+        out["pb"] = 0.0
+        out["turnover_rate"] = 0.0
+        out["market_cap"] = ""
+    if live_bars and len(live_bars) >= 20:
+        last = live_bars[-1]
+        ma5 = last.get("ma5")
+        ma20 = last.get("ma20")
+        rsi = last.get("rsi")
+        out["ma5"] = ma5
+        out["ma20"] = ma20
+        out["rsi"] = rsi
+        if ma5 is not None and ma20 is not None:
+            out["golden_cross"] = bool(ma5 > ma20)
+        out["sparkline"] = [b["close"] for b in live_bars[-20:]]
+    return out, is_live
+
+
 @api.get("/api/screener")
-def screener(request: Request):
-    return envelope(request, screener_items())
+def screener(request: Request, mode: str = "mock"):
+    base_items = screener_items()
+    if mode == "live" and base_items:
+        with ThreadPoolExecutor(max_workers=min(8, len(base_items))) as pool:
+            results = list(pool.map(_live_screener_item, base_items))
+        items = [it for it, _ in results]
+        any_live = any(flag for _, flag in results)
+        return {
+            "data": items,
+            "request_id": request.state.request_id,
+            "meta": {
+                "source": "东方财富 / 腾讯财经公开实时行情" if any_live else "StockInsight 本地快照（实时源暂不可用）",
+                "updated_at": live_timestamp(),
+                "is_mock": not any_live,
+            },
+            "error": None,
+        }
+    return envelope(request, base_items)
 
 
 class HoldingInput(BaseModel):
@@ -727,38 +840,78 @@ class HoldingInput(BaseModel):
     industry: str | None = None
 
 
+def _live_price_pair(code: str, fallback_price: float) -> tuple[float, float, bool]:
+    live_s = fetch_live_stock(code)
+    if live_s is not None:
+        p = float(live_s.get("price") or fallback_price)
+        prev = float(live_s.get("previous_close") or p)
+        return round(p, 2), round(prev, 2), True
+    live_bars = fetch_live_bars(code)
+    if live_bars:
+        p = float(live_bars[-1]["close"])
+        prev = float(live_bars[-2]["close"]) if len(live_bars) >= 2 else p
+        return round(p, 2), round(prev, 2), True
+    s = STOCKS.get(code)
+    if s:
+        return s.price, s.previous_close, False
+    return fallback_price, fallback_price, False
+
+
 @api.get("/api/portfolio")
-def get_portfolio(request: Request):
+def get_portfolio(request: Request, mode: str = "mock"):
     rows = read_holdings()
+    live_map: dict[str, tuple[float, float, bool]] = {}
+    if mode == "live" and rows:
+        unique_codes = list({h["code"]: h["avg_cost"] for h in rows}.items())
+        with ThreadPoolExecutor(max_workers=min(8, len(unique_codes))) as pool:
+            fetched = list(pool.map(lambda kv: (kv[0], _live_price_pair(kv[0], kv[1])), unique_codes))
+        live_map = {code: pair for code, pair in fetched}
+
     enriched = []
+    any_live = False
     for h in rows:
-        s = STOCKS.get(h['code'])
-        price = s.price if s else h['avg_cost']
-        prev = s.previous_close if s else price
-        market_value = round(price * h['shares'], 2)
-        cost_value = round(h['avg_cost'] * h['shares'], 2)
+        if mode == "live" and h["code"] in live_map:
+            price, prev, is_live = live_map[h["code"]]
+            any_live = any_live or is_live
+        else:
+            s = STOCKS.get(h["code"])
+            price = s.price if s else h["avg_cost"]
+            prev = s.previous_close if s else price
+        market_value = round(price * h["shares"], 2)
+        cost_value = round(h["avg_cost"] * h["shares"], 2)
         pnl = round(market_value - cost_value, 2)
         pnl_pct = round((pnl / cost_value) * 100, 2) if cost_value else 0.0
-        day_pnl = round((price - prev) * h['shares'], 2)
+        day_pnl = round((price - prev) * h["shares"], 2)
         enriched.append({**h, "price": price, "market_value": market_value, "cost_value": cost_value, "pnl": pnl, "pnl_pct": pnl_pct, "day_pnl": day_pnl})
+    if mode == "live":
+        return {
+            "data": enriched,
+            "request_id": request.state.request_id,
+            "meta": {
+                "source": "东方财富 / 腾讯财经公开实时行情" if any_live or not rows else "StockInsight 本地快照（实时源暂不可用）",
+                "updated_at": live_timestamp(),
+                "is_mock": not (any_live or not rows),
+            },
+            "error": None,
+        }
     return envelope(request, enriched)
 
 
 @api.post("/api/portfolio")
-def save_holding(body: HoldingInput, request: Request):
+def save_holding(body: HoldingInput, request: Request, mode: str = "mock"):
     if not re.fullmatch(r"[0-9]{6}", body.code):
         return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
     s = STOCKS.get(body.code)
     name = body.name or (s.name if s else body.code)
     industry = body.industry or (s.industry if s else "A股")
     upsert_holding(body.code, name, industry, body.shares, body.avg_cost, now())
-    return get_portfolio(request)
+    return get_portfolio(request, mode=mode)
 
 
 @api.delete("/api/portfolio/{code}")
-def remove_holding(code: str, request: Request):
+def remove_holding(code: str, request: Request, mode: str = "mock"):
     delete_holding(code)
-    return get_portfolio(request)
+    return get_portfolio(request, mode=mode)
 
 
 class AiChatInput(BaseModel):

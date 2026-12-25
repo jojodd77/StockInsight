@@ -4,7 +4,13 @@ import { api, money, signed, type ScreenerItem } from '../api';
 
 type Preset = 'all' | 'bull' | 'value' | 'active' | 'oversold';
 
-export function ScreenerView({ onSelectStock }: { onSelectStock: (code: string) => void }) {
+export function ScreenerView({
+  dataMode = 'live',
+  onSelectStock,
+}: {
+  dataMode?: 'mock' | 'live';
+  onSelectStock: (code: string) => void;
+}) {
   const [items, setItems] = useState<ScreenerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [preset, setPreset] = useState<Preset>('all');
@@ -18,7 +24,7 @@ export function ScreenerView({ onSelectStock }: { onSelectStock: (code: string) 
     async function load() {
       setLoading(true);
       try {
-        const res = await api<ScreenerItem[]>('/api/screener');
+        const res = await api<ScreenerItem[]>(`/api/screener?mode=${dataMode}`);
         if (!cancelled) setItems(res.data);
       } catch {
         // non-fatal
@@ -30,7 +36,7 @@ export function ScreenerView({ onSelectStock }: { onSelectStock: (code: string) 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [dataMode]);
 
   function applyPreset(next: Preset) {
     setPreset(next);

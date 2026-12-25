@@ -98,7 +98,7 @@ function saveLocal(key: string, value: unknown) {
 
 function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadSaved('si-theme', 'dark'));
-  const [dataMode, setDataMode] = useState<'mock' | 'live'>(() => loadSaved('si-data-mode', 'live'));
+  const dataMode: 'live' = 'live';
   const [activeTab, setActiveTab] = useState<TabId>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -202,7 +202,7 @@ function App() {
 
   async function loadCatalog(signal?: AbortSignal) {
     try {
-      const res = await api<CatalogStock[]>('/api/stocks/search', { signal });
+      const res = await api<CatalogStock[]>(`/api/stocks/search?mode=${modeRef.current}`, { signal });
       setCatalog(res.data);
       setHealth('online');
     } catch {
@@ -269,6 +269,27 @@ function App() {
       if (ctrl.signal.aborted) return;
 
       setStock(infoRes.data);
+      setCatalog((prev) =>
+        prev.map((item) =>
+          item.code === infoRes.data.code
+            ? {
+                ...item,
+                name: infoRes.data.name || item.name,
+                price: infoRes.data.price,
+                previous_close: infoRes.data.previous_close,
+                change: infoRes.data.change,
+                change_percent: infoRes.data.change_percent,
+                market_cap: infoRes.data.market_cap,
+                pe_ttm: infoRes.data.pe_ttm,
+                pb: infoRes.data.pb,
+                turnover_rate: infoRes.data.turnover_rate,
+                sparkline: quotesRes.data.bars.length
+                  ? quotesRes.data.bars.slice(-20).map((b) => b.close)
+                  : item.sparkline,
+              }
+            : item,
+        ),
+      );
       setQuotes(quotesRes.data);
       setIntraday(intradayRes.data);
       setCapitalFlow(flowRes.data);
@@ -393,14 +414,6 @@ function App() {
   const showStockHero = !['heatmap', 'screener', 'compare', 'portfolio'].includes(activeTab);
   const currentTabTitle =
     [...RESEARCH_NAV, ...TOOLS_NAV].find((n) => n.id === activeTab)?.label || '全景行情';
-
-  function switchDataMode(next: 'mock' | 'live') {
-    setDataMode(next);
-    modeRef.current = next;
-    saveLocal('si-data-mode', next);
-    notify(next === 'live' ? '已切换至实时 A 股行情模式（支持任意 6 位 A 股代码）' : '已切换至模拟快照演示模式');
-    if (stock) void lookup(stock.code);
-  }
 
   return (
     <>
@@ -677,21 +690,9 @@ function App() {
 
             {/* Right Controls */}
             <div className="topbar-right">
-              <div className="mode-switch" role="group" aria-label="行情数据源切换">
-                <button
-                  type="button"
-                  className={dataMode === 'mock' ? 'active' : ''}
-                  onClick={() => switchDataMode('mock')}
-                >
-                  Mock
-                </button>
-                <button
-                  type="button"
-                  className={dataMode === 'live' ? 'active' : ''}
-                  onClick={() => switchDataMode('live')}
-                >
-                  实时 A 股
-                </button>
+              <div className="status-pill" title="已接入东方财富 / 腾讯财经实时 A 股行情">
+                <span className="pulse-dot" />
+                <span>实时 A 股</span>
               </div>
               <div className="status-pill" title="FastAPI 后端通信状态">
                 <span className={`pulse-dot ${health === 'offline' ? 'offline' : ''}`} />
@@ -998,7 +999,7 @@ function App() {
 
           {/* View 2.5: Quantitative Stock Screener */}
           {activeTab === 'screener' && (
-            <ScreenerView onSelectStock={(code) => void lookup(code, false, true)} />
+            <ScreenerView dataMode={dataMode} onSelectStock={(code) => void lookup(code, false, true)} />
           )}
 
           {/* View 3: Multi-Stock Relative Comparison */}
@@ -1006,6 +1007,7 @@ function App() {
             <StockCompare
               catalog={catalog}
               initialCode={stock?.code || requestedCode}
+              dataMode={dataMode}
               onSelectStock={(code) => void lookup(code, false, true)}
             />
           )}
@@ -1014,6 +1016,7 @@ function App() {
           {activeTab === 'portfolio' && (
             <PortfolioView
               catalog={catalog}
+              dataMode={dataMode}
               onSelectStock={(code) => void lookup(code, false, true)}
               onNotify={notify}
             />

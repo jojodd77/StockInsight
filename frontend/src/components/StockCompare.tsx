@@ -7,10 +7,12 @@ const SERIES_COLORS = ['#38bdf8', '#ff4d5a', '#fbbf24', '#c084fc'];
 export function StockCompare({
   catalog,
   initialCode,
+  dataMode = 'live',
   onSelectStock,
 }: {
   catalog: CatalogStock[];
   initialCode: string;
+  dataMode?: 'mock' | 'live';
   onSelectStock: (code: string) => void;
 }) {
   const [selected, setSelected] = useState<string[]>(() => {
@@ -31,7 +33,7 @@ export function StockCompare({
       setLoading(true);
       try {
         const results = await Promise.all(
-          missing.map((c) => api<Quotes>(`/api/stocks/${c}/quotes?period=3m`).then((r) => [c, r.data] as const)),
+          missing.map((c) => api<Quotes>(`/api/stocks/${c}/quotes?period=3m&mode=${dataMode}`).then((r) => [c, r.data] as const)),
         );
         if (!cancelled) {
           setSeriesMap((prev) => {
