@@ -149,6 +149,72 @@ def enrich_bars(raw_bars: list[dict], code: str) -> list[dict]:
     return bars
 
 
+def _fetch_live_stock_tencent(code: str) -> dict | None:
+    """Fallback real-time quote & valuation from Tencent Finance (qt.gtimg.cn)."""
+    prefix = "sh" if code.startswith(("6", "5", "9")) else "sz"
+    url = f"https://qt.gtimg.cn/q={prefix}{code}"
+    now = time.monotonic()
+    cached = _JSON_CACHE.get(url)
+    if cached and (now - cached[0]) < _CACHE_TTL_SEC:
+        return dict(cached[1])
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://gu.qq.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            raw = resp.read().decode("gbk", errors="ignore")
+        if "~" not in raw:
+            return None
+        parts = raw.split("~")
+        if len(parts) < 47 or not parts[3]:
+            return None
+        price = float(parts[3])
+        if price <= 0:
+            return None
+        prev = float(parts[4]) if parts[4] else price
+        op = float(parts[5]) if parts[5] else price
+        vol = int(float(parts[6])) if parts[6] else 0
+        hi = float(parts[33]) if parts[33] else price
+        lo = float(parts[34]) if parts[34] else price
+        turn = float(parts[38]) if parts[38] else 0.0
+        pe = float(parts[39]) if parts[39] else 0.0
+        cap_yi = float(parts[45]) if parts[45] else 0.0
+        pb = float(parts[46]) if parts[46] else 0.0
+        change = round(price - prev, 2)
+        pct = round((change / prev) * 100, 2) if prev else 0.0
+        market = "上海证券交易所" if code.startswith("6") else "深圳证券交易所"
+        name = str(parts[1]).replace(" ", "").strip() or code
+        res = {
+            "code": code,
+            "name": name,
+            "market": market,
+            "industry": "A股",
+            "currency": "CNY",
+            "price": round(price, 2),
+            "previous_close": round(prev, 2),
+            "change": change,
+            "change_percent": pct,
+            "price_type": "live_quote",
+            "open": round(op, 2),
+            "high": round(hi, 2),
+            "low": round(lo, 2),
+            "volume": vol,
+            "market_cap": _fmt_cap(cap_yi * 1e8),
+            "pe_ttm": round(pe, 2),
+            "pb": round(pb, 2),
+            "turnover_rate": round(turn, 2),
+        }
+        _JSON_CACHE[url] = (time.monotonic(), res)
+        return dict(res)
+    except Exception:
+        return None
+
+
 def fetch_live_stock(code: str) -> dict | None:
     secid = _secid(code)
     url = (
@@ -158,7 +224,7 @@ def fetch_live_stock(code: str) -> dict | None:
     payload = _fetch_json(url)
     d = (payload or {}).get("data")
     if not isinstance(d, dict) or not d.get("f58") or d.get("f43") in (None, "-"):
-        return None
+        return _fetch_live_stock_tencent(code)
     try:
         price = float(d["f43"]) / 100.0
         prev = float(d["f60"]) / 100.0 if d.get("f60") not in (None, "-") else price
@@ -194,7 +260,7 @@ def fetch_live_stock(code: str) -> dict | None:
             "turnover_rate": round(turn, 2),
         }
     except Exception:
-        return None
+        return _fetch_live_stock_tencent(code)
 
 
 def _fetch_bars_akshare(code: str, limit: int = 260) -> list[dict] | None:

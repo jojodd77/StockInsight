@@ -805,8 +805,14 @@ def _live_screener_item(item: dict) -> tuple[dict, bool]:
         out["ma5"] = ma5
         out["ma20"] = ma20
         out["rsi"] = rsi
+        out["macd_hist"] = last.get("macd_hist")
+        out["vol_ratio"] = last.get("vol_ratio") or out.get("vol_ratio")
         if ma5 is not None and ma20 is not None:
             out["golden_cross"] = bool(ma5 > ma20)
+            out["above_ma20"] = bool(last["close"] > ma20)
+        live_rep = _live_analysis_for(code, out["name"], live_bars)
+        out["score"] = live_rep["score"]
+        out["verdict"] = live_rep["verdict"]
         out["sparkline"] = [b["close"] for b in live_bars[-20:]]
     return out, is_live
 
@@ -926,16 +932,46 @@ def ai_chat(body: AiChatInput, request: Request):
         return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
     stock_dict = None
     bars = None
+    is_live = False
     if body.mode == "live":
         stock_dict = fetch_live_stock(body.code)
         bars = fetch_live_bars(body.code)
-    if stock_dict is None or bars is None:
+        if stock_dict is None and bars:
+            last_b = bars[-1]
+            prev_b = bars[-2] if len(bars) >= 2 else last_b
+            price_v = float(last_b["close"])
+            prev_v = float(prev_b["close"]) or price_v or 1.0
+            base = STOCKS.get(body.code)
+            stock_dict = {
+                "code": body.code,
+                "name": base.name if base else body.code,
+                "market": base.market if base else ("上海证券交易所" if body.code.startswith("6") else "深圳证券交易所"),
+                "industry": base.industry if base else "A股",
+                "price": round(price_v, 2),
+                "previous_close": round(prev_v, 2),
+                "change_percent": round((price_v / prev_v - 1) * 100, 2),
+                "pe_ttm": 0.0,
+                "pb": 0.0,
+                "turnover_rate": 0.0,
+            }
+        if stock_dict is not None and bars:
+            is_live = True
+    if not is_live:
         if body.code not in STOCKS:
             return fail(request, 404, "STOCK_NOT_FOUND", "未找到该股票数据，请先在行情页查询有效股票。")
         s = STOCKS[body.code]
         stock_dict = {**vars(s), "change_percent": round((s.price / s.previous_close - 1) * 100, 2)}
         bars = bars_for(body.code)
-    return envelope(request, diagnose_stock(stock_dict, bars, body.question))
+    return {
+        "data": diagnose_stock(stock_dict, bars, body.question),
+        "request_id": request.state.request_id,
+        "meta": {
+            "source": "实时量化诊股引擎（东方财富 / 腾讯财经）" if is_live else MOCK_SOURCE,
+            "updated_at": live_timestamp() if is_live else MOCK_AS_OF,
+            "is_mock": not is_live,
+        },
+        "error": None,
+    }
 
 
 # ============================================================================
