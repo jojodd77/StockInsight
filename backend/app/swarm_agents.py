@@ -314,11 +314,15 @@ def _run_llm_agents(
         return [_evaluate_llm_agent_local(card, mv) for card, mv in masked_pairs], False
 
     async def _gather_all() -> list[dict[str, Any]]:
+        # Semaphore(5) avoids free-tier LLM API (e.g. Zhipu glm-4-flash) concurrency 429 throttling
+        sem = asyncio.Semaphore(5)
+
+        async def _guarded(card: dict[str, Any], mv: dict[str, Any]) -> dict[str, Any]:
+            async with sem:
+                return await _call_single_llm_agent(client, card, mv, blackboard["anchor_time"], key, url, mdl)
+
         async with httpx.AsyncClient() as client:
-            tasks = [
-                _call_single_llm_agent(client, card, mv, blackboard["anchor_time"], key, url, mdl)
-                for card, mv in masked_pairs
-            ]
+            tasks = [_guarded(card, mv) for card, mv in masked_pairs]
             return list(await asyncio.gather(*tasks))
 
     try:
@@ -330,7 +334,7 @@ def _run_llm_agents(
             # Running inside FastAPI event loop: run in a dedicated thread with its own loop
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=1) as ex:
-                votes = ex.submit(lambda: asyncio.run(_gather_all())).result(timeout=20.0)
+                votes = ex.submit(lambda: asyncio.run(_gather_all())).result(timeout=45.0)
         else:
             votes = asyncio.run(_gather_all())
         any_live = any("llm_async_live" in str(v.get("execution_mode", "")) for v in votes)

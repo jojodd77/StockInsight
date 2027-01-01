@@ -18,7 +18,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import { api, money, signed, type Bar, type MultimodalFusionData, type Stock } from '../api';
+import { money, signed, type Bar, type MultimodalFusionData, type Stock } from '../api';
 import { AdvancedMultimodalPanels } from './AdvancedMultimodalPanels';
 
 type Props = {
@@ -88,12 +88,24 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
         headers['x-llm-base-url'] = llmUrl.trim() || 'https://api.deepseek.com/v1';
         headers['x-llm-model'] = llmModel.trim() || 'deepseek-chat';
       }
-      const res = await api<MultimodalFusionData>(`/api/stocks/${stock.code}/fusion?${qs.toString()}`, {
-        headers,
-        signal: controller.signal,
-      });
+      // Use 90s timeout so real 15-LLM concurrent swarm + 5-turn debate never aborts prematurely
+      const timeoutId = window.setTimeout(() => controller.abort(), 90000);
+      let resData: MultimodalFusionData;
+      try {
+        const rawResp = await fetch(`/api/stocks/${stock.code}/fusion?${qs.toString()}`, {
+          headers,
+          signal: controller.signal,
+        });
+        const body = await rawResp.json();
+        if (!rawResp.ok || !body?.data) {
+          throw new Error(body?.error?.message || '跨模态融合计算失败');
+        }
+        resData = body.data;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
       if (seq !== reqSeqRef.current) return;
-      setData(res.data);
+      setData(resData);
       if (refreshNews && onNotify) {
         onNotify(`已同步 ${stock.name} 最新场外情报并完成跨模态模型训练与预测`);
       }
@@ -608,7 +620,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
                 <X size={14} />
               </button>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.4fr 0.9fr auto', gap: 8, alignItems: 'center' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 0.8fr) auto', gap: 8, alignItems: 'center' }}>
               <input
                 className="mono"
                 style={{
@@ -658,6 +670,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
               <button
                 type="button"
                 className="glass-btn primary"
+                style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                 onClick={() => {
                   localStorage.setItem('si-llm-key', llmKey.trim());
                   localStorage.setItem('si-llm-url', llmUrl.trim());

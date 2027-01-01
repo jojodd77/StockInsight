@@ -148,9 +148,13 @@ def run_multiround_debate(
     turns_content = [fb_t1, fb_t2, fb_t3, fb_t4, fb_t5]
 
     if key:
-        guard = "你只能引用以下共享只读证据JSON中的真实数字和证据编号，严禁编造任何未出现的数据或新闻，控制在110字以内。"
-        t1 = _call_llm_turn(key, url, mdl, f"你是A股多头分析师（Bull）。{guard}", f"共享证据：{ev_json}\n请完成第1轮多头陈述，重点看q75/q95、ML概率与利好证据。")
-        t2 = _call_llm_turn(key, url, mdl, f"你是A股空头分析师（Bear）。{guard}", f"共享证据：{ev_json}\n请完成第1轮空头陈述，重点挑刺q05尾部风险、高波动、分歧度与利好兑现风险。")
+        from concurrent.futures import ThreadPoolExecutor
+        guard = "你只能引用以下共享只读证据JSON中的真实数字和证据编号，严禁编造任何未出现的数据或新闻，控制在100字以内。"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_call_llm_turn, key, url, mdl, f"你是A股多头分析师（Bull）。{guard}", f"共享证据：{ev_json}\n请完成第1轮多头陈述，重点看q75/q95、ML概率与利好证据。")
+            f2 = pool.submit(_call_llm_turn, key, url, mdl, f"你是A股空头分析师（Bear）。{guard}", f"共享证据：{ev_json}\n请完成第1轮空头陈述，重点挑刺q05尾部风险、高波动、分歧度与利好兑现风险。")
+            t1 = f1.result()
+            t2 = f2.result()
         if t1 and t2:
             t3 = _call_llm_turn(key, url, mdl, f"你是A股空头分析师（Bear）。{guard}", f"共享证据：{ev_json}\n多头第1轮观点：{t1}\n请在第2轮直接针对多头漏洞发起尖锐质询。")
             t4 = _call_llm_turn(key, url, mdl, f"你是A股多头分析师（Bull）。{guard}", f"共享证据：{ev_json}\n空头第2轮质询：{t3 or fb_t3}\n请逐条回应空头质询并说明风控边界。")
