@@ -26,10 +26,12 @@ import statistics
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+from .llm_debate import run_multiround_debate
 from .ml_models import (
     generate_control_signal_paths,
     train_and_predict_multimodal_suite,
 )
+from .persona_distiller import distill_personas_from_corpus
 from .rag_cio import build_and_retrieve_layered_rag, run_cio_decision
 from .swarm_agents import run_hybrid_swarm
 
@@ -1108,14 +1110,17 @@ def run_multimodal_fusion(
     llm_api_key: str | None = None,
     llm_base_url: str | None = None,
     llm_model: str | None = None,
+    timescale: str = "1d",
 ) -> dict:
-    """Execute the full Step 4 Path-1 Multimodal Fusion pipeline."""
+    """Execute the full Step 3/4/5 Multimodal Fusion pipeline (supports 1d & 30m timescales)."""
     if not bars:
         raise ValueError("No historical bars available for fusion.")
 
+    is_30m = timescale == "30m" and len(str(bars[-1]["date"])) >= 16
+
     # 1. Resolve Anchor Timestamp T_anchor
     last_bar_date = bars[-1]["date"]
-    default_anchor = _parse_ts(f"{last_bar_date} 15:00") or datetime.now(BJT)
+    default_anchor = _parse_ts(last_bar_date if is_30m else f"{last_bar_date} 15:00") or datetime.now(BJT)
     anchor_dt = _parse_ts(anchor_time) if anchor_time else default_anchor
     if anchor_dt is None:
         anchor_dt = default_anchor
@@ -1123,20 +1128,23 @@ def run_multimodal_fusion(
     anchor_str = anchor_dt.strftime("%Y-%m-%d %H:%M")
 
     # Strictly truncate historical bars to zero lookahead:
-    # - After daily close (>= 15:00): allow bars with date <= anchor_date
-    # - Before daily close (< 15:00, e.g. 11:30 midday): STRICTLY EXCLUDE anchor_date's daily bar
-    #   because its close/high/low/volume are NOT known until 15:00!
+    # - 30m bars carry exact HH:MM bar close timestamp -> allow b["date"] <= anchor_str
+    # - 1d bars: before 15:00 midday strictly exclude anchor_date's daily bar!
     is_intraday_anchor = (anchor_dt.hour, anchor_dt.minute) < (15, 0)
-    if is_intraday_anchor:
+    if is_30m:
+        hist_bars = [b for b in bars if b["date"] <= anchor_str]
+    elif is_intraday_anchor:
         hist_bars = [b for b in bars if b["date"] < anchor_date_str]
     else:
         hist_bars = [b for b in bars if b["date"] <= anchor_date_str]
 
     if len(hist_bars) < 10:
-        raise ValueError(f"截断时点 {anchor_str} 之前已完成收盘的历史日线不足 10 根，无法进行无未来泄露研判。")
+        raise ValueError(f"截断时点 {anchor_str} 之前已完成收盘的历史K线不足 10 根，无法进行无未来泄露研判。")
 
-    # Hard causal assertion on daily bar cutoff
-    if is_intraday_anchor:
+    # Hard causal assertion on bar cutoff
+    if is_30m:
+        assert hist_bars[-1]["date"] <= anchor_str, "30m future bar leakage detected!"
+    elif is_intraday_anchor:
         assert hist_bars[-1]["date"] < anchor_date_str, "Intraday lookahead violation: same-day close bar leaked!"
     else:
         assert hist_bars[-1]["date"] <= anchor_date_str, "Future daily bar leakage detected!"
@@ -1515,11 +1523,29 @@ def run_multimodal_fusion(
         rag_res=layered_rag,
         bars=hist_bars,
     )
+    persona_distillation = distill_personas_from_corpus(
+        raw_docs=aligned_raw if aligned_raw else quantified_news,
+        anchor_time=anchor_str,
+    )
+    debate_transcript = run_multiround_debate(
+        code=code,
+        name=name,
+        anchor_time=anchor_str,
+        kit_stats=kit_stats_norm,
+        u_win=u_win,
+        ml_suite=ml_suite,
+        swarm_stat=hybrid_swarm["round2_stat"],
+        quantified_news=quantified_news,
+        llm_api_key=llm_api_key,
+        llm_base_url=llm_base_url,
+        llm_model=llm_model,
+    )
 
     # Assemble base result
     result = {
         "code": code,
         "name": name,
+        "timescale": "30m" if is_30m else "1d",
         "trading_signal": trading_signal,
         "market_swarm": market_swarm,
         "ml_suite": ml_suite,
@@ -1527,6 +1553,8 @@ def run_multimodal_fusion(
         "hybrid_swarm": hybrid_swarm,
         "layered_rag": layered_rag,
         "cio_ticket": cio_ticket,
+        "persona_distillation": persona_distillation,
+        "debate_transcript": debate_transcript,
         "forecast_headline": {
             "verdict": headline_verdict,
             "tone": headline_tone,

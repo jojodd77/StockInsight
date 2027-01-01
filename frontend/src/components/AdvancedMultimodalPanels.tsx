@@ -22,6 +22,8 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
   const hybrid = data?.hybrid_swarm;
   const rag = data?.layered_rag;
   const cio = data?.cio_ticket;
+  const distill = data?.persona_distillation;
+  const debateChat = data?.debate_transcript;
 
   if (!mlSuite && !hybrid && !cio) return null;
 
@@ -345,6 +347,110 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
               ))}
             </div>
           </div>
+        </section>
+      )}
+
+      {/* Panel 2B: True 2-Round Multi-Agent Debate Transcript (Chat Timeline) */}
+      {debateChat && (debateChat.turns || []).length > 0 && (
+        <section className="glass-card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <div className="card-title-group">
+              <h2>
+                <Sparkles size={16} style={{ color: 'var(--accent)' }} />
+                多智能体 2 轮实时辩论完整过程（Bull vs Bear vs Risk Judge）
+                <span className={`tag-chip ${debateChat.is_llm_live ? 'live' : ''}`}>{debateChat.engine_label}</span>
+              </h2>
+              <p>第 1 轮各自基于共享只读证据陈述 → 第 2 轮空头直击漏洞质询、多头逐条回应 → 风控裁判事实核验与最终裁决</p>
+            </div>
+            <span className="tag-chip mono">
+              裁决权重：多 {debateChat.bull_weight_pct}% / 空 {debateChat.bear_weight_pct}%
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {debateChat.turns.map((turn: any) => {
+              const accentColor =
+                turn.role === 'bull' ? 'var(--up)' : turn.role === 'bear' ? 'var(--down)' : 'var(--accent)';
+              return (
+                <div
+                  key={turn.turn}
+                  style={{
+                    padding: '10px 13px',
+                    borderRadius: 11,
+                    background: 'var(--bg-glass-subtle)',
+                    border: '1px solid var(--border-glass)',
+                    borderLeft: `3px solid ${accentColor}`,
+                    fontSize: 12.2,
+                    lineHeight: 1.62,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <strong style={{ color: accentColor }}>
+                      Turn {turn.turn} · {turn.speaker}
+                    </strong>
+                    <span className="tag-chip mono" style={{ fontSize: 10.5 }}>{turn.stage}</span>
+                  </div>
+                  <div style={{ color: 'var(--text-primary)' }}>{turn.content}</div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Panel 2C: Step 5 Slide 8 — Corpus Embedding + K-Means Persona Distillation */}
+      {distill && (
+        <section className="glass-card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <div className="card-title-group">
+              <h2>
+                <Database size={16} style={{ color: 'var(--accent)' }} />
+                角色生成 B：历史语料 Dense Embedding + K-Means 聚类蒸馏角色（Step 5 Slide 8）
+                <span className="tag-chip mono">{distill.method}</span>
+              </h2>
+              <p>{distill.note}</p>
+            </div>
+            {distill.silhouette_score != null && (
+              <span className="tag-chip live mono">
+                Silhouette {distill.silhouette_score} · 语料 {distill.corpus_size} 条
+              </span>
+            )}
+          </div>
+
+          {(distill.personas || []).length > 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+              {distill.personas.map((p: any) => (
+                <div
+                  key={p.persona_id}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 11,
+                    background: 'var(--bg-glass-subtle)',
+                    border: '1px solid var(--border-glass)',
+                    fontSize: 11.5,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>{p.archetype}</strong>
+                    <span className="tag-chip mono" style={{ fontSize: 10.5 }}>
+                      簇占比 {p.sample_ratio_pct}% ({p.sample_count}条)
+                    </span>
+                  </div>
+                  <div style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                    {p.cluster_bias}（均情绪 {signed(p.avg_sentiment)}） · 止损容忍 {p.stop_loss_tolerance_pct}%
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}><b>关注指标：</b>{(p.focus_metrics || []).join(' / ')}</div>
+                  <div style={{ color: 'var(--text-secondary)' }}><b>触发条件：</b>{p.entry_trigger}</div>
+                  <div style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+                    代表语料：{(p.representative_titles || []).slice(0, 2).join('；')}（{p.time_range}）
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

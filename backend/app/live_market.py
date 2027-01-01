@@ -304,6 +304,61 @@ def _tencent_symbol(code: str, secid_override: str | None = None) -> str:
     return f"{prefix}{code}"
 
 
+def fetch_live_bars_30m(code: str, limit: int = 640) -> list[dict] | None:
+    """Step 3 Slide 8–9: Real A-share 30-minute K-lines (up to 640 bars) from EastMoney + Tencent backup."""
+    secid = _secid(code)
+    url = (
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
+        f"&fields2=f51,f52,f53,f54,f55,f56&klt=30&fqt=1&end=20500101&lmt={limit}"
+    )
+    payload = _fetch_json(url, timeout=6.0)
+    klines = ((payload or {}).get("data") or {}).get("klines")
+    if isinstance(klines, list) and len(klines) >= 20:
+        raw_rows = []
+        for row in klines[-limit:]:
+            parts = str(row).split(",")
+            if len(parts) >= 6:
+                raw_rows.append(
+                    dict(
+                        date=parts[0][:16],  # YYYY-MM-DD HH:MM
+                        open=float(parts[1]),
+                        close=float(parts[2]),
+                        high=float(parts[3]),
+                        low=float(parts[4]),
+                        volume=int(float(parts[5])),
+                    )
+                )
+        if raw_rows:
+            return enrich_bars(raw_rows, code)
+
+    # Tencent Finance m30 fallback
+    sym = _tencent_symbol(code)
+    t_url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={sym},m30,,{min(limit, 320)}"
+    t_payload = _fetch_json(t_url, timeout=6.0)
+    node = ((t_payload or {}).get("data") or {}).get(sym) or {}
+    rows = node.get("m30") or []
+    if isinstance(rows, list) and len(rows) >= 20:
+        raw_rows = []
+        for r in rows[-limit:]:
+            if isinstance(r, list) and len(r) >= 6:
+                ts_raw = str(r[0])
+                ts_fmt = f"{ts_raw[:4]}-{ts_raw[4:6]}-{ts_raw[6:8]} {ts_raw[8:10]}:{ts_raw[10:12]}" if len(ts_raw) >= 12 else ts_raw
+                raw_rows.append(
+                    dict(
+                        date=ts_fmt,
+                        open=float(r[1]),
+                        close=float(r[2]),
+                        high=float(r[3]),
+                        low=float(r[4]),
+                        volume=int(float(r[5])),
+                    )
+                )
+        if raw_rows:
+            return enrich_bars(raw_rows, code)
+    return None
+
+
 def _fetch_bars_tencent(code: str, limit: int = 260, secid_override: str | None = None) -> list[dict] | None:
     """Zero-drop live A-share daily K-line backup via Tencent Finance (supports stocks & indices)."""
     sym = _tencent_symbol(code, secid_override)

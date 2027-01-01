@@ -190,6 +190,33 @@ class ApiTests(unittest.TestCase):
             self.assertGreater(tr['date'], tr['signal_date'])
             self.assertEqual(tr['quantity'] % 100, 0)
 
+    def test_kmeans_persona_distillation_blocks_future_corpus(self):
+        from app.persona_distiller import distill_personas_from_corpus
+        docs = [
+            {'evidence_id': 'D1', 'title': '业绩大增50%超预期，机构上调目标价', 'pub_time': '2026-05-01 10:00', 'sentiment_score': 0.8},
+            {'evidence_id': 'D2', 'title': '海外长单签约，产能扩张景气回暖', 'pub_time': '2026-05-02 10:00', 'sentiment_score': 0.7},
+            {'evidence_id': 'D3', 'title': '大股东拟减持股份引发市场分歧波动', 'pub_time': '2026-05-03 10:00', 'sentiment_score': -0.6},
+            {'evidence_id': 'D4', 'title': '监管函提示风险，毛利率短期承压', 'pub_time': '2026-05-04 10:00', 'sentiment_score': -0.7},
+            {'evidence_id': 'D5', 'title': '估值处于近五年低位，分红率稳定', 'pub_time': '2026-05-05 10:00', 'sentiment_score': 0.3},
+            {'evidence_id': 'D6', 'title': '成交量温和放大，均线多头排列', 'pub_time': '2026-05-06 10:00', 'sentiment_score': 0.4},
+            {'evidence_id': 'FUTURE_DOC', 'title': '明年年报剧透', 'pub_time': '2099-01-01 15:00', 'sentiment_score': 0.9},
+        ]
+        res = distill_personas_from_corpus(docs, '2026-05-10 15:00')
+        self.assertTrue(res['distilled'])
+        self.assertEqual(res['excluded_future_docs'], 1)
+        self.assertGreaterEqual(res['chosen_k'], 2)
+        all_rep_ids = [did for p in res['personas'] for did in p['representative_doc_ids']]
+        self.assertNotIn('FUTURE_DOC', all_rep_ids)
+
+    def test_two_round_multiagent_debate_transcript(self):
+        r = self.client.get('/api/stocks/600519/fusion?mode=mock')
+        self.assertEqual(r.status_code, 200)
+        d = r.json()['data']
+        dt = d['debate_transcript']
+        self.assertEqual(dt['rounds'], 2)
+        self.assertEqual(len(dt['turns']), 5)
+        self.assertEqual([t['role'] for t in dt['turns']], ['bull', 'bear', 'bear', 'bull', 'judge'])
+
 
 if __name__ == '__main__':
     unittest.main()

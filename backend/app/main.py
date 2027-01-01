@@ -33,6 +33,7 @@ from .fusion_engine import run_multimodal_fusion
 from .strategy_backtest import run_multimodal_backtest
 from .live_market import (
     fetch_live_bars,
+    fetch_live_bars_30m,
     fetch_live_capital_flow,
     fetch_live_intraday,
     fetch_live_stock,
@@ -574,17 +575,19 @@ def multimodal_fusion(
     mode: str = "live",
     anchor_time: str | None = None,
     refresh_news: bool = False,
+    timescale: str = "1d",
 ):
-    """Step 4 Path-1: Cross-Modal Temporal Alignment & Decision-Level Late Fusion."""
+    """Step 3/4/5: Cross-Modal Temporal Alignment, ML Fusion, 40-Agent Swarm, RAG CIO & Debate."""
     if not re.fullmatch(r"[0-9]{6}", code):
         return fail(request, 400, "INVALID_STOCK_CODE", "请输入六位数字股票代码。")
+    ts = "30m" if timescale == "30m" else "1d"
 
     bars = None
     stock_name = STOCKS[code].name if code in STOCKS else f"A股 {code}"
     is_mock = True
 
     if mode == "live":
-        live_bars = fetch_live_bars(code, limit=260)
+        live_bars = fetch_live_bars_30m(code, limit=640) if ts == "30m" else fetch_live_bars(code, limit=260)
         if live_bars:
             bars = live_bars
             is_mock = False
@@ -623,6 +626,7 @@ def multimodal_fusion(
         llm_api_key=request.headers.get("x-llm-api-key"),
         llm_base_url=request.headers.get("x-llm-base-url"),
         llm_model=request.headers.get("x-llm-model"),
+        timescale=ts,
     )
     if db_future_excluded > 0:
         payload["alignment"]["excluded_future_count"] = (

@@ -42,6 +42,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [anchorChoice, setAnchorChoice] = useState<string>('latest');
+  const [timescale, setTimescale] = useState<'1d' | '30m'>('1d');
   const [llmOpen, setLlmOpen] = useState(false);
   const [llmKey, setLlmKey] = useState<string>(() => localStorage.getItem('si-llm-key') || '');
   const [llmUrl, setLlmUrl] = useState<string>(() => localStorage.getItem('si-llm-url') || 'https://api.deepseek.com/v1');
@@ -67,8 +68,9 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
     return opts;
   })();
 
-  async function fetchFusion(refreshNews = false, customAnchor?: string) {
+  async function fetchFusion(refreshNews = false, customAnchor?: string, customTimescale?: '1d' | '30m') {
     const anchor = customAnchor ?? anchorChoice;
+    const ts = customTimescale ?? timescale;
     const seq = ++reqSeqRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -77,7 +79,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
     setLoading(true);
     setError('');
     try {
-      const qs = new URLSearchParams({ mode: dataMode });
+      const qs = new URLSearchParams({ mode: dataMode, timescale: ts });
       if (anchor && anchor !== 'latest') qs.set('anchor_time', anchor);
       if (refreshNews) qs.set('refresh_news', 'true');
       const headers: Record<string, string> = {};
@@ -528,6 +530,41 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
                 ))}
               </select>
             </label>
+
+            <div
+              style={{
+                display: 'inline-flex',
+                padding: 3,
+                borderRadius: 999,
+                background: 'var(--bg-glass-subtle)',
+                border: '1px solid var(--border-glass-strong)',
+                gap: 2,
+              }}
+              title="切换日线 (1d) 与 30 分钟高频 K 线 (Step 3 Slide 8–9)"
+            >
+              {(['1d', '30m'] as const).map((ts) => (
+                <button
+                  key={ts}
+                  type="button"
+                  onClick={() => {
+                    setTimescale(ts);
+                    void fetchFusion(false, anchorChoice, ts);
+                  }}
+                  style={{
+                    border: 'none',
+                    borderRadius: 999,
+                    padding: '4px 10px',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: timescale === ts ? 'var(--accent)' : 'transparent',
+                    color: timescale === ts ? '#08101e' : 'var(--text-secondary)',
+                  }}
+                >
+                  {ts === '1d' ? '1d 日线' : '30m 高频'}
+                </button>
+              ))}
+            </div>
 
             <button
               type="button"
