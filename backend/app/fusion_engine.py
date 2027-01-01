@@ -1541,6 +1541,53 @@ def run_multimodal_fusion(
         llm_model=llm_model,
     )
 
+    # 9d. TRUE CLOSED-LOOP PREDICTION FUSION:
+    #     Combine LightGBM/MLP + 40-Agent Hybrid Swarm consensus + 2-Round Debate Judge weight
+    #     + Control-Signal ODE guided path probability into the FINAL prediction & trading signal!
+    r2_stat = hybrid_swarm["round2_stat"]
+    swarm_prob_pct = max(5.0, min(95.0, 50.0 + float(r2_stat["mu_swarm"]) * 45.0))
+    debate_bull_pct = float(debate_transcript.get("bull_weight_pct", 50.0))
+    ctrl_p_up_pct = float(control_signal["controlled"]["p_up_pct"])
+    ml_suite_prob_pct = float(ml_suite["pred_up_prob_pct"]) if ml_suite.get("pred_up_prob_pct") is not None else fusion_score["P_fusion_pct"]
+
+    closed_loop_prob = round(
+        0.40 * ml_suite_prob_pct
+        + 0.25 * swarm_prob_pct
+        + 0.20 * debate_bull_pct
+        + 0.15 * ctrl_p_up_pct,
+        1,
+    )
+    # Closed-loop 5-day return & target price combining ML return + Control Signal drift + Swarm tilt
+    base_ml_ret = float(ml_suite.get("pred_return_pct") or 0.0)
+    ctrl_drift_ret = float(control_signal["delta"].get("delta_mu_ret_pct") or 0.0)
+    swarm_tilt_ret = float(r2_stat["mu_swarm"]) * 0.8
+    closed_loop_ret_pct = round(0.60 * base_ml_ret + 0.25 * ctrl_drift_ret + 0.15 * swarm_tilt_ret, 2)
+    closed_loop_target_price = round(market_paths["anchor_price"] * (1.0 + closed_loop_ret_pct / 100.0), 2)
+
+    # Sync top-level trading_signal & headline with the closed-loop prediction and CIO compliance veto!
+    if cio_ticket.get("vetoed"):
+        trading_signal["action"] = "HOLD"
+        trading_signal["action_zh"] = "观望（CIO合规否决）"
+        trading_signal["tone"] = "neutral"
+        trading_signal["suggested_position"] = "0%（触发合规一票否决）"
+    else:
+        trading_signal["action"] = cio_ticket["signal"]
+        trading_signal["action_zh"] = "买入" if cio_ticket["signal"] == "BUY" else ("卖出" if cio_ticket["signal"] == "SELL" else "观望")
+        trading_signal["tone"] = "bull" if cio_ticket["signal"] == "BUY" else ("bear" if cio_ticket["signal"] == "SELL" else "neutral")
+        trading_signal["suggested_position"] = (
+            f"风险预算目标仓位 {cio_ticket['target_weight_pct']:.0f}%（p_max={r2_stat['p_max_pct']:.1f}%）"
+            if cio_ticket["signal"] == "BUY"
+            else ("建议减仓/离场" if cio_ticket["signal"] == "SELL" else "轻仓观望")
+        )
+    trading_signal["closed_loop_components"] = {
+        "ml_suite_prob_pct": round(ml_suite_prob_pct, 1),
+        "swarm_40_prob_pct": round(swarm_prob_pct, 1),
+        "debate_judge_bull_pct": round(debate_bull_pct, 1),
+        "control_signal_p_up_pct": round(ctrl_p_up_pct, 1),
+        "final_closed_loop_prob_pct": closed_loop_prob,
+        "final_target_price": closed_loop_target_price,
+    }
+
     # Assemble base result
     result = {
         "code": code,
@@ -1557,15 +1604,19 @@ def run_multimodal_fusion(
         "debate_transcript": debate_transcript,
         "forecast_headline": {
             "verdict": headline_verdict,
-            "tone": headline_tone,
-            "combined_up_prob_pct": combined_prob,
+            "tone": trading_signal["tone"],
+            "combined_up_prob_pct": closed_loop_prob,
             "current_price": market_paths["anchor_price"],
-            "ml_5d_price": ml_model["pred_target_price"],
-            "ml_5d_ret_pct": ml_model["pred_ret_pct"],
+            "ml_5d_price": closed_loop_target_price,
+            "ml_5d_ret_pct": closed_loop_ret_pct,
             "path_10d_median_price": market_paths["median_path"][-1],
             "path_10d_low_price": st["q05_price"],
             "path_10d_high_price": st["q95_price"],
-            "plain_reason": plain_reason,
+            "plain_reason": (
+                f"闭环融合预测：LightGBM+MLP({ml_suite_prob_pct:.1f}%)×40% + 40-Agent群智({swarm_prob_pct:.1f}%)×25% "
+                f"+ 2轮辩论裁决({debate_bull_pct:.1f}%)×20% + Control Signal({ctrl_p_up_pct:.1f}%)×15% = {closed_loop_prob:.1f}%；"
+                f"CIO 终审指令 {trading_signal['action']}（目标仓位 {cio_ticket['target_weight_pct']:.0f}%）。"
+            ),
         },
         "ml_model": ml_model,
         "alignment": {

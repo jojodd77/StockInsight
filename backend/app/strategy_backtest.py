@@ -24,7 +24,8 @@ from .fusion_engine import (
     compute_causal_news_series,
     compute_late_fusion_score,
 )
-from .ml_models import train_and_predict_multimodal_suite
+from .ml_models import extract_cross_modal_features, train_and_predict_multimodal_suite
+from .swarm_agents import _build_blackboard, _compute_stat_desk, _run_rule_agents
 
 
 def run_multimodal_backtest(
@@ -109,9 +110,11 @@ def run_multimodal_backtest(
     news_coverage_days = 0
 
     # Walk-Forward Online Credibility Feedback (Step 5 Slide 19):
-    # Strictly evaluates realized 5-day outcomes from past dates (t - 5) only!
-    w_ml_cred = 0.50
-    w_csi_cred = 0.50
+    # Strictly evaluates realized 5-day outcomes from past dates (t - 5) only,
+    # dynamically updating ML, Swarm, and CSI blend weights!
+    w_ml_cred = 0.45
+    w_swarm_cred = 0.30
+    w_csi_cred = 0.25
     cred_updates = 0
     last_ml_oos_metrics: dict = {}
 
@@ -127,22 +130,21 @@ def run_multimodal_backtest(
             actual_up = float(bar["close"]) > float(bars[t - 5]["close"])
             if past_sig["ml_trained"] and past_sig["ml_prob_pct"] is not None:
                 ml_hit = (past_sig["ml_prob_pct"] >= 50.0) == actual_up
+                sw_hit = (past_sig["swarm_prob_pct"] >= 50.0) == actual_up
                 csi_hit = (past_sig["p_fusion_pct"] >= 50.0) == actual_up
-                if ml_hit and not csi_hit:
-                    w_ml_cred = min(0.75, w_ml_cred + 0.03)
-                    w_csi_cred = 1.0 - w_ml_cred
-                    cred_updates += 1
-                elif csi_hit and not ml_hit:
-                    w_ml_cred = max(0.25, w_ml_cred - 0.03)
-                    w_csi_cred = 1.0 - w_ml_cred
-                    cred_updates += 1
+                w_ml_cred = max(0.20, min(0.65, w_ml_cred + (0.02 if ml_hit else -0.015)))
+                w_swarm_cred = max(0.15, min(0.50, w_swarm_cred + (0.02 if sw_hit else -0.015)))
+                w_csi_cred = max(0.15, min(0.50, w_csi_cred + (0.015 if csi_hit else -0.01)))
+                w_tot = w_ml_cred + w_swarm_cred + w_csi_cred
+                w_ml_cred, w_swarm_cred, w_csi_cred = w_ml_cred / w_tot, w_swarm_cred / w_tot, w_csi_cred / w_tot
+                cred_updates += 1
 
         # Exact Step 4 16-path distribution & late fusion CSI (using ONLY bars[0..t])
         anchor_str = f"{bar['date']} 15:00"
         mp = _simulate_kit_paths(code, bars[: t + 1], anchor_str, n_paths=16, horizon=10)
         fs = compute_late_fusion_score(mp["stats"], u_t, horizon=10)
 
-        # True Walk-Forward ML Suite retrain every 10 trading days AND on final day end_idx
+        # True Walk-Forward ML Suite retrain every 20 trading days AND on final day end_idx
         should_retrain = (cached_ml_suite is None) or ((t - start_idx) % retrain_interval == 0) or (t == end_idx)
         ml_pred, cached_ml_suite = train_and_predict_multimodal_suite(
             bars_slice,
@@ -156,11 +158,34 @@ def run_multimodal_backtest(
             walkforward_retrains += 1
             last_ml_oos_metrics = ml_pred.get("metrics") or {}
 
+        # Daily Swarm Agent Voting fed directly into prediction & risk-budgeting!
+        x_t = extract_cross_modal_features(bars_slice, news_series, t)
+        kit_st_t = {
+            "mu_ret": mp["stats"]["mu_ret"],
+            "sigma_vol": mp["stats"]["sigma_vol"],
+            "P_up_kit": mp["stats"]["p_up_kit"],
+            "q05": mp["stats"]["q05_price"],
+            "q25": mp["stats"]["q25_price"],
+            "q75": mp["stats"]["q75_price"],
+            "q95": mp["stats"]["q95_price"],
+            "c_anchor": mp["anchor_price"],
+        }
+        bb_t = _build_blackboard(code, name, anchor_str, x_t, kit_st_t, u_t, ml_pred, [])
+        sw_votes_t = _run_rule_agents(bb_t)
+        sw_stat_t = _compute_stat_desk(sw_votes_t, None, float(mp["stats"]["sigma_vol"]), t + 100)
+        swarm_prob_pct = round(max(5.0, min(95.0, 50.0 + float(sw_stat_t["mu_swarm"]) * 45.0)), 1)
+        swarm_polar_t = float(sw_stat_t["polarization"])
+
         ml_trained = bool(ml_pred.get("model_trained")) and (ml_pred.get("pred_up_prob_pct") is not None)
         combined_prob = (
-            round(w_csi_cred * fs["P_fusion_pct"] + w_ml_cred * ml_pred["pred_up_prob_pct"], 1)
+            round(
+                w_ml_cred * ml_pred["pred_up_prob_pct"]
+                + w_swarm_cred * swarm_prob_pct
+                + w_csi_cred * fs["P_fusion_pct"],
+                1,
+            )
             if ml_trained
-            else fs["P_fusion_pct"]
+            else round(0.55 * fs["P_fusion_pct"] + 0.45 * swarm_prob_pct, 1)
         )
         c = float(bar["close"])
         ma5 = float(bar.get("ma5") or c)
@@ -186,9 +211,13 @@ def run_multimodal_backtest(
             "ml_trained": ml_trained,
             "ml_prob_pct": ml_pred["pred_up_prob_pct"] if ml_trained else None,
             "ml_ret_pct": ml_pred["pred_return_pct"] if ml_trained else None,
-            "signal_source": "LightGBM+融合模型" if ml_trained else "规则信号（ML未训练）",
+            "swarm_prob_pct": swarm_prob_pct,
+            "swarm_mu": float(sw_stat_t["mu_swarm"]),
+            "swarm_polar": swarm_polar_t,
+            "signal_source": "LightGBM+Swarm+CSI闭环" if ml_trained else "Swarm+CSI规则信号",
             "combined_prob_pct": combined_prob,
             "w_ml_cred": round(w_ml_cred, 3),
+            "w_swarm_cred": round(w_swarm_cred, 3),
             "s_ext": u_t["S_ext"],
             "news_count": u_t["news_count"],
             "news_status": u_t["news_status"],
@@ -223,6 +252,8 @@ def run_multimodal_backtest(
     stamp_duty_total = 0.0
     transfer_fee_total = 0.0
     limit_blocked_orders = 0
+    swarm_polar_vetoes = 0
+    reflection_cooldown_days = 0
     bh_base = bars[start_idx]["close"]
 
     for t in range(start_idx, end_idx + 1):
@@ -330,12 +361,14 @@ def run_multimodal_backtest(
                         "reason": pending_order["reason"],
                     })
                     # Feedback Loop 2: Write reflection card to deep RAG memory on realized stop-loss
+                    # and activate 3-day risk-tightening cooldown (Step 5 Slide 19)
                     if pnl < 0:
+                        reflection_cooldown_days = 3
                         reflection_cards.append({
                             "doc_id": f"REFLECT_{bar['date'].replace('-', '')}",
                             "pub_time": f"{bar['date']} 15:00",
                             "title": f"{bar['date']} 止损复盘反思（亏损 {pnl_pct:.2f}%）",
-                            "content": f"历史交割亏损 ¥{abs(pnl):,.0f}（{pnl_pct:.2f}%），原因：{pending_order['reason']}；后续同类高波动状态需提高共识门槛。",
+                            "content": f"历史交割亏损 ¥{abs(pnl):,.0f}（{pnl_pct:.2f}%），原因：{pending_order['reason']}；后续3日自动提高共识门槛并收紧仓位。",
                             "importance": 0.90,
                         })
                     pending_order = None
@@ -385,11 +418,19 @@ def run_multimodal_backtest(
         day_reason = ""
 
         if shares == 0:
-            # Enter when ML+Fusion probability is bullish OR CSI+Trend both confirm
-            ml_bull_entry = (ml_trained_t and comb_prob >= 54.0 and (ma_bull or macd_bull))
-            csi_bull_entry = (csi >= buy_csi_th and (comb_prob >= 51.0 or (ma_bull and macd_bull)))
-            if ml_bull_entry or csi_bull_entry:
+            # Apply Swarm Polarization Veto + RAG Reflection Cooldown Feedback (Step 5 Slides 15 & 19)
+            polar_vetoed = (sig["swarm_polar"] > 0.72 and sig["sigma_vol"] > 0.028)
+            entry_bar_boost = 4.0 if reflection_cooldown_days > 0 else 0.0
+            ml_bull_entry = (ml_trained_t and comb_prob >= (54.0 + entry_bar_boost) and (ma_bull or macd_bull))
+            csi_bull_entry = (csi >= (buy_csi_th + entry_bar_boost) and (comb_prob >= (51.0 + entry_bar_boost) or (ma_bull and macd_bull)))
+            if polar_vetoed and (ml_bull_entry or csi_bull_entry):
+                swarm_polar_vetoes += 1
+                day_decision = "观望"
+                day_reason = f"Swarm 高极化({sig['swarm_polar']:.2f})叠加高波动({sig['sigma_vol']*100:.2f}%)触发合规一票否决，跳过追买"
+            elif ml_bull_entry or csi_bull_entry:
                 eff_pos = sig["eff_pos_ratio"]
+                if reflection_cooldown_days > 0:
+                    eff_pos = round(max(0.20, eff_pos * 0.75), 2)
                 pos_note = (
                     f"波动率动态仓位 {int(eff_pos * 100)}%（σ={sig['sigma_vol']*100:.2f}%）"
                     if position_mode == "vol_target"
@@ -397,7 +438,7 @@ def run_multimodal_backtest(
                 )
                 day_decision = "买入"
                 day_reason = (
-                    f"同源融合 CSI={csi}、{ml_note}、均线与动能确认；"
+                    f"闭环融合（ML+Swarm μ={sig['swarm_mu']:+.2f}+CSI={csi}）综合概率 {comb_prob:.1f}%；"
                     f"{news_tag}，触发次日开盘建仓（{pos_note}）"
                 )
                 if t < end_idx:
@@ -415,9 +456,11 @@ def run_multimodal_backtest(
             else:
                 day_decision = "观望"
                 day_reason = (
-                    f"同源 CSI={csi}（买入阈值 {buy_csi_th:.0f}）、{ml_note}，{news_tag}，空仓观望"
+                    f"闭环 CSI={csi}、Swarm μ={sig['swarm_mu']:+.2f}、{ml_note}，{news_tag}，空仓观望"
                 )
-        else:
+        if reflection_cooldown_days > 0:
+            reflection_cooldown_days -= 1
+        if shares > 0:
             unrealized = float(bar["close"]) / max(0.01, entry_price) - 1.0
             trail_dd = (float(bar["close"]) / max(0.01, peak_since_entry)) - 1.0
             # Activate trailing stop once profit exceeds 60% of take_profit, instead of selling early in bull trends!
@@ -654,7 +697,9 @@ def run_multimodal_backtest(
         "feedback_loop": {
             "credibility_updates": cred_updates,
             "final_ml_weight": round(w_ml_cred, 3),
+            "final_swarm_weight": round(w_swarm_cred, 3),
             "final_csi_weight": round(w_csi_cred, 3),
+            "swarm_polar_vetoes": swarm_polar_vetoes,
             "reflection_cards_written": len(reflection_cards),
             "reflection_cards": reflection_cards[-5:],
             "ml_oos_metrics": last_ml_oos_metrics,

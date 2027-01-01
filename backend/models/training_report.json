@@ -1,0 +1,451 @@
+{
+  "generated_at": "2027-01-01T18:58:13+08:00",
+  "pool": [
+    "600519",
+    "300750",
+    "002594",
+    "600036",
+    "601318",
+    "000858"
+  ],
+  "stocks": [
+    {
+      "code": "600519",
+      "name": "贵州茅台",
+      "n_train_samples": 235,
+      "models_used": [
+        "LightGBM (GBDT)",
+        "L2 Ridge",
+        "L2 Logistic",
+        "Gated MLP"
+      ],
+      "metrics": {
+        "rank_ic": -0.0314,
+        "auc": 0.5926,
+        "brier": 0.3068,
+        "accuracy_pct": 43.6,
+        "oos_samples": 117
+      },
+      "ablation": {
+        "market_only": {
+          "rank_ic": -0.0055,
+          "auc": 0.602,
+          "brier": 0.2925,
+          "accuracy_pct": 51.3,
+          "n_samples": 117
+        },
+        "news_only": {
+          "rank_ic": -0.062,
+          "auc": 0.5584,
+          "brier": 0.2729,
+          "accuracy_pct": 44.4,
+          "n_samples": 117
+        },
+        "multimodal_fusion": {
+          "rank_ic": -0.0314,
+          "auc": 0.5926,
+          "brier": 0.3068,
+          "accuracy_pct": 43.6,
+          "n_samples": 117
+        }
+      },
+      "top_features": [
+        {
+          "feature": "macd_norm",
+          "label": "MACD 动能",
+          "modality": "场内盘面",
+          "importance_pct": 36.55
+        },
+        {
+          "feature": "vol_20d",
+          "label": "20日实现波动率",
+          "modality": "场内盘面",
+          "importance_pct": 34.48
+        },
+        {
+          "feature": "r_dn",
+          "label": "下影线 (r_dn)",
+          "modality": "场内盘面",
+          "importance_pct": 26.9
+        },
+        {
+          "feature": "rsi_norm",
+          "label": "RSI(14) 动量",
+          "modality": "场内盘面",
+          "importance_pct": 2.07
+        },
+        {
+          "feature": "r_gap",
+          "label": "开盘跳空 (r_gap)",
+          "modality": "场内盘面",
+          "importance_pct": 0.0
+        }
+      ]
+    },
+    {
+      "code": "300750",
+      "name": "宁德时代",
+      "n_train_samples": 235,
+      "models_used": [
+        "LightGBM (GBDT)",
+        "L2 Ridge",
+        "L2 Logistic",
+        "Gated MLP"
+      ],
+      "metrics": {
+        "rank_ic": -0.2195,
+        "auc": 0.3412,
+        "brier": 0.3444,
+        "accuracy_pct": 35.9,
+        "oos_samples": 117
+      },
+      "ablation": {
+        "market_only": {
+          "rank_ic": -0.1967,
+          "auc": 0.3549,
+          "brier": 0.3345,
+          "accuracy_pct": 33.3,
+          "n_samples": 117
+        },
+        "news_only": {
+          "rank_ic": -0.2275,
+          "auc": 0.3616,
+          "brier": 0.305,
+          "accuracy_pct": 54.7,
+          "n_samples": 117
+        },
+        "multimodal_fusion": {
+          "rank_ic": -0.2195,
+          "auc": 0.3412,
+          "brier": 0.3444,
+          "accuracy_pct": 35.9,
+          "n_samples": 117
+        }
+      },
+      "top_features": [
+        {
+          "feature": "vol_20d",
+          "label": "20日实现波动率",
+          "modality": "场内盘面",
+          "importance_pct": 35.98
+        },
+        {
+          "feature": "macd_norm",
+          "label": "MACD 动能",
+          "modality": "场内盘面",
+          "importance_pct": 21.96
+        },
+        {
+          "feature": "ret_20d",
+          "label": "20日趋势",
+          "modality": "场内盘面",
+          "importance_pct": 11.68
+        },
+        {
+          "feature": "ret_5d",
+          "label": "5日动量",
+          "modality": "场内盘面",
+          "importance_pct": 9.35
+        },
+        {
+          "feature": "ma5_ma20_spread",
+          "label": "均线乖离 (MA5/20)",
+          "modality": "场内盘面",
+          "importance_pct": 4.67
+        }
+      ]
+    },
+    {
+      "code": "002594",
+      "name": "比亚迪",
+      "n_train_samples": 235,
+      "models_used": [
+        "LightGBM (GBDT)",
+        "L2 Ridge",
+        "L2 Logistic",
+        "Gated MLP"
+      ],
+      "metrics": {
+        "rank_ic": 0.2561,
+        "auc": 0.5776,
+        "brier": 0.2467,
+        "accuracy_pct": 62.4,
+        "oos_samples": 117
+      },
+      "ablation": {
+        "market_only": {
+          "rank_ic": 0.2561,
+          "auc": 0.5776,
+          "brier": 0.2467,
+          "accuracy_pct": 62.4,
+          "n_samples": 117
+        },
+        "news_only": {
+          "rank_ic": -0.0356,
+          "auc": 0.4411,
+          "brier": 0.2426,
+          "accuracy_pct": 59.0,
+          "n_samples": 117
+        },
+        "multimodal_fusion": {
+          "rank_ic": 0.2561,
+          "auc": 0.5776,
+          "brier": 0.2467,
+          "accuracy_pct": 62.4,
+          "n_samples": 117
+        }
+      },
+      "top_features": [
+        {
+          "feature": "macd_norm",
+          "label": "MACD 动能",
+          "modality": "场内盘面",
+          "importance_pct": 31.33
+        },
+        {
+          "feature": "vol_20d",
+          "label": "20日实现波动率",
+          "modality": "场内盘面",
+          "importance_pct": 18.0
+        },
+        {
+          "feature": "ret_20d",
+          "label": "20日趋势",
+          "modality": "场内盘面",
+          "importance_pct": 14.0
+        },
+        {
+          "feature": "v_t",
+          "label": "相对量能 (v_t)",
+          "modality": "场内盘面",
+          "importance_pct": 12.0
+        },
+        {
+          "feature": "r_dn",
+          "label": "下影线 (r_dn)",
+          "modality": "场内盘面",
+          "importance_pct": 6.0
+        }
+      ]
+    },
+    {
+      "code": "600036",
+      "name": "招商银行",
+      "n_train_samples": 235,
+      "models_used": [
+        "LightGBM (GBDT)",
+        "L2 Ridge",
+        "L2 Logistic",
+        "Gated MLP"
+      ],
+      "metrics": {
+        "rank_ic": 0.0707,
+        "auc": 0.6584,
+        "brier": 0.2612,
+        "accuracy_pct": 57.3,
+        "oos_samples": 117
+      },
+      "ablation": {
+        "market_only": {
+          "rank_ic": 0.0707,
+          "auc": 0.6584,
+          "brier": 0.2612,
+          "accuracy_pct": 57.3,
+          "n_samples": 117
+        },
+        "news_only": {
+          "rank_ic": -0.1674,
+          "auc": 0.4873,
+          "brier": 0.2546,
+          "accuracy_pct": 51.3,
+          "n_samples": 117
+        },
+        "multimodal_fusion": {
+          "rank_ic": 0.0707,
+          "auc": 0.6584,
+          "brier": 0.2612,
+          "accuracy_pct": 57.3,
+          "n_samples": 117
+        }
+      },
+      "top_features": [
+        {
+          "feature": "v_t",
+          "label": "相对量能 (v_t)",
+          "modality": "场内盘面",
+          "importance_pct": 28.97
+        },
+        {
+          "feature": "vol_20d",
+          "label": "20日实现波动率",
+          "modality": "场内盘面",
+          "importance_pct": 24.14
+        },
+        {
+          "feature": "ma5_ma20_spread",
+          "label": "均线乖离 (MA5/20)",
+          "modality": "场内盘面",
+          "importance_pct": 16.55
+        },
+        {
+          "feature": "r_gap",
+          "label": "开盘跳空 (r_gap)",
+          "modality": "场内盘面",
+          "importance_pct": 15.17
+        },
+        {
+          "feature": "ret_20d",
+          "label": "20日趋势",
+          "modality": "场内盘面",
+          "importance_pct": 15.17
+        }
+      ]
+    },
+    {
+      "code": "601318",
+      "name": "中国平安",
+      "n_train_samples": 235,
+      "models_used": [
+        "LightGBM (GBDT)",
+        "L2 Ridge",
+        "L2 Logistic",
+        "Gated MLP"
+      ],
+      "metrics": {
+        "rank_ic": 0.1635,
+        "auc": 0.5536,
+        "brier": 0.3103,
+        "accuracy_pct": 53.8,
+        "oos_samples": 117
+      },
+      "ablation": {
+        "market_only": {
+          "rank_ic": 0.1635,
+          "auc": 0.5536,
+          "brier": 0.3103,
+          "accuracy_pct": 53.8,
+          "n_samples": 117
+        },
+        "news_only": {
+          "rank_ic": -0.159,
+          "auc": 0.363,
+          "brier": 0.2763,
+          "accuracy_pct": 47.9,
+          "n_samples": 117
+        },
+        "multimodal_fusion": {
+          "rank_ic": 0.1635,
+          "auc": 0.5536,
+          "brier": 0.3103,
+          "accuracy_pct": 53.8,
+          "n_samples": 117
+        }
+      },
+      "top_features": [
+        {
+          "feature": "ma5_ma20_spread",
+          "label": "均线乖离 (MA5/20)",
+          "modality": "场内盘面",
+          "importance_pct": 28.48
+        },
+        {
+          "feature": "ret_20d",
+          "label": "20日趋势",
+          "modality": "场内盘面",
+          "importance_pct": 23.42
+        },
+        {
+          "feature": "vol_20d",
+          "label": "20日实现波动率",
+          "modality": "场内盘面",
+          "importance_pct": 18.99
+        },
+        {
+          "feature": "rsi_norm",
+          "label": "RSI(14) 动量",
+          "modality": "场内盘面",
+          "importance_pct": 13.29
+        },
+        {
+          "feature": "r_body",
+          "label": "K线实体 (r_body)",
+          "modality": "场内盘面",
+          "importance_pct": 9.49
+        }
+      ]
+    },
+    {
+      "code": "000858",
+      "name": "五粮液",
+      "n_train_samples": 235,
+      "models_used": [
+        "LightGBM (GBDT)",
+        "L2 Ridge",
+        "L2 Logistic",
+        "Gated MLP"
+      ],
+      "metrics": {
+        "rank_ic": -0.1679,
+        "auc": 0.3794,
+        "brier": 0.3587,
+        "accuracy_pct": 41.0,
+        "oos_samples": 117
+      },
+      "ablation": {
+        "market_only": {
+          "rank_ic": -0.1679,
+          "auc": 0.3794,
+          "brier": 0.3587,
+          "accuracy_pct": 41.0,
+          "n_samples": 117
+        },
+        "news_only": {
+          "rank_ic": -0.0133,
+          "auc": 0.4425,
+          "brier": 0.3201,
+          "accuracy_pct": 45.3,
+          "n_samples": 117
+        },
+        "multimodal_fusion": {
+          "rank_ic": -0.1679,
+          "auc": 0.3794,
+          "brier": 0.3587,
+          "accuracy_pct": 41.0,
+          "n_samples": 117
+        }
+      },
+      "top_features": [
+        {
+          "feature": "vol_20d",
+          "label": "20日实现波动率",
+          "modality": "场内盘面",
+          "importance_pct": 41.73
+        },
+        {
+          "feature": "ret_20d",
+          "label": "20日趋势",
+          "modality": "场内盘面",
+          "importance_pct": 27.56
+        },
+        {
+          "feature": "ma5_ma20_spread",
+          "label": "均线乖离 (MA5/20)",
+          "modality": "场内盘面",
+          "importance_pct": 18.11
+        },
+        {
+          "feature": "v_t",
+          "label": "相对量能 (v_t)",
+          "modality": "场内盘面",
+          "importance_pct": 7.09
+        },
+        {
+          "feature": "macd_norm",
+          "label": "MACD 动能",
+          "modality": "场内盘面",
+          "importance_pct": 5.51
+        }
+      ]
+    }
+  ]
+}

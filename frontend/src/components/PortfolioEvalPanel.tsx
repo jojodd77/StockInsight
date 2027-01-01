@@ -64,12 +64,14 @@ export function PortfolioEvalPanel({
               <strong>{fb.credibility_updates} 次</strong>
             </div>
             <div className="flow-tier-cell">
-              <span>ML / CSI 最终权重</span>
-              <strong>{Math.round(fb.final_ml_weight * 100)}% / {Math.round(fb.final_csi_weight * 100)}%</strong>
+              <span>ML / Swarm / CSI 权重</span>
+              <strong>
+                {Math.round(fb.final_ml_weight * 100)}% / {Math.round((fb.final_swarm_weight ?? 0) * 100)}% / {Math.round(fb.final_csi_weight * 100)}%
+              </strong>
             </div>
             <div className="flow-tier-cell">
-              <span>RAG 反思卡沉淀</span>
-              <strong>{fb.reflection_cards_written} 条</strong>
+              <span>RAG反思 / 极化否决</span>
+              <strong>{fb.reflection_cards_written} 条 / {fb.swarm_polar_vetoes ?? 0} 次</strong>
             </div>
             <div className="flow-tier-cell">
               <span>涨跌停拦截委托</span>
