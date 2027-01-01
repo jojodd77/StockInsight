@@ -252,7 +252,7 @@ async def _call_single_llm_agent(
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json={
                 "model": model,
-                "temperature": 0.0,
+                "temperature": 0.1,
                 "max_tokens": 180,
                 "messages": [
                     {"role": "system", "content": sys_prompt},
@@ -288,9 +288,10 @@ async def _call_single_llm_agent(
         }
         _LLM_AGENT_CACHE[cache_key] = dict(res)
         return res
-    except Exception:
+    except Exception as exc:
         fb = _evaluate_llm_agent_local(card, masked_view)
-        fb["execution_mode"] = "local_fallback_timeout"
+        fb["execution_mode"] = "local_fallback_error"
+        fb["llm_error"] = str(exc)[:120]
         return fb
 
 
@@ -302,7 +303,9 @@ def _run_llm_agents(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Execute 15 LLM agents concurrently via asyncio.gather when API key is configured."""
     key = (api_key or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
-    url = (base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com/v1").strip()
+    url = (base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    if url == "https://open.bigmodel.cn":
+        url = "https://open.bigmodel.cn/api/paas/v4"
     mdl = (model or os.getenv("LLM_MODEL") or "deepseek-chat").strip()
 
     masked_pairs = [
@@ -652,9 +655,14 @@ def run_hybrid_swarm(
     round2_votes, cross_exam = _run_round2_cross_examination(round1_votes, stat_r1, blackboard)
     stat_r2 = _compute_stat_desk(round2_votes, credibility_weights, float(kit_stats.get("sigma_vol", 0.015)), seed_int + 1)
 
+    llm_live_count = sum(1 for v in llm_votes if "llm_async_live" in str(v.get("execution_mode", "")))
+    llm_first_err = next((v.get("llm_error") for v in llm_votes if v.get("llm_error")), None)
+
     return {
         "architecture": "Hybrid 40-Agent Swarm (15 LLM + 10 ML + 15 Rule)",
         "llm_live_active": llm_live,
+        "llm_live_count": llm_live_count,
+        "llm_error": llm_first_err,
         "round1_stat": stat_r1,
         "round2_stat": stat_r2,
         "cross_examination": cross_exam,

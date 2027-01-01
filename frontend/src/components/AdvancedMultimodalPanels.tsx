@@ -201,8 +201,12 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
                 <Bot size={16} style={{ color: 'var(--accent)' }} />
                 40 异构混合多智能体群智（Hybrid Swarm）与第二轮受控质询
                 <span className="tag-chip mono">15 LLM + 10 ML + 15 Rule</span>
-                <span className="tag-chip live">
-                  {hybrid.llm_live_active ? 'LLM 异步并发实跑' : 'ML真训 + 规则 + LLM本地回退（填Key即并发）'}
+                <span className={`tag-chip ${hybrid.llm_live_active ? 'live' : ''}`}>
+                  {hybrid.llm_live_active
+                    ? `LLM 异步并发实跑 (${hybrid.llm_live_count ?? 15}/15)`
+                    : hybrid.llm_error
+                    ? `LLM 调用失败已回退: ${hybrid.llm_error}`
+                    : 'ML真训 + 规则 + LLM本地回退（填Key即并发）'}
                 </span>
               </h2>
               <p>
