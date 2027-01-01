@@ -281,6 +281,7 @@ def train_and_predict_multimodal_suite(
     target_idx: int,
     horizon: int = 5,
     cached_suite: dict[str, Any] | None = None,
+    run_ablation: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Train LightGBM + Ridge + Calibrated Logistic + Gated Fusion MLP on strictly causal past
     data (`i + horizon <= target_idx`) and predict at `target_idx`.
@@ -359,7 +360,7 @@ def train_and_predict_multimodal_suite(
             }
             ablation_y_ret, ablation_y_dir = [], []
 
-            if n_total >= 55:
+            if run_ablation and n_total >= 55:
                 n_folds = 3
                 val_size = max(10, n_total // 6)
                 first_train_end = n_total - n_folds * val_size

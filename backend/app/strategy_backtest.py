@@ -104,7 +104,7 @@ def run_multimodal_backtest(
     # 5. Walk-Forward Out-of-Sample Daily Prediction using Real LightGBM + Ridge + Logistic + Gated MLP
     daily_signals: dict[int, dict] = {}
     cached_ml_suite: dict | None = None
-    retrain_interval = 10
+    retrain_interval = 20
     walkforward_retrains = 0
     news_coverage_days = 0
 
@@ -150,6 +150,7 @@ def run_multimodal_backtest(
             target_idx=t,
             horizon=5,
             cached_suite=None if should_retrain else cached_ml_suite,
+            run_ablation=(t == end_idx),
         )
         if should_retrain and cached_ml_suite.get("ready"):
             walkforward_retrains += 1
