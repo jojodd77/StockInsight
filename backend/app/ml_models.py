@@ -318,7 +318,7 @@ def train_and_predict_multimodal_suite(
             mlp_scaler = StandardScaler()
             X_mlp = mlp_scaler.fit_transform(X)
             mlp_clf = None
-            if len(np.unique(y_dir)) >= 2 and n_total >= 40:
+            if run_ablation and len(np.unique(y_dir)) >= 2 and n_total >= 40:
                 try:
                     mlp_clf = MLPClassifier(
                         hidden_layer_sizes=(16, 8),

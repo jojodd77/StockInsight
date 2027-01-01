@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BarChart3, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
-import { api, signed } from '../api';
+import { signed } from '../api';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function PortfolioEvalPanel({
@@ -17,15 +17,24 @@ export function PortfolioEvalPanel({
   async function runCrossStockEval() {
     setLoading(true);
     setErr('');
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 90000);
     try {
-      const res = await api<any>('/api/backtests/portfolio-eval', {
+      const resp = await fetch('/api/backtests/portfolio-eval', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: dataMode, position: 0.9 }),
+        signal: ctrl.signal,
       });
-      setEvalData(res.data);
+      const body = await resp.json();
+      if (!resp.ok || !body?.data) {
+        throw new Error(body?.error?.message || '多股实证运行失败');
+      }
+      setEvalData(body.data);
     } catch (e) {
       setErr(e instanceof Error ? e.message : '多股实证运行失败');
     } finally {
+      window.clearTimeout(timer);
       setLoading(false);
     }
   }
