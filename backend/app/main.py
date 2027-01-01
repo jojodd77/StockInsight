@@ -754,10 +754,111 @@ def create_multimodal_backtest(body: MultimodalBacktestInput, request: Request):
         "data": saved,
         "request_id": request.state.request_id,
         "meta": {
-            "source": "多模态因果回测引擎（真实行情 + 沪深300基准）" if not is_mock else "多模态因果回测引擎（模拟快照）",
+            "source": "多模态历史回测引擎（LightGBM+融合模型 + 沪深300基准）" if not is_mock else "多模态历史回测引擎（模拟快照）",
             "updated_at": live_timestamp() if not is_mock else MOCK_AS_OF,
             "is_mock": is_mock,
         },
+        "error": None,
+    }
+
+
+class PortfolioEvalInput(BaseModel):
+    codes: List[str] = Field(default_factory=lambda: ["600519", "300750", "002594", "600036", "601318", "000858"])
+    mode: str = "live"
+    capital: float = Field(default=500000, ge=10000, le=100000000)
+    position: float = Field(default=0.85, gt=0.1, le=1.0)
+    position_mode: str = "fixed"
+    stop_loss: float = Field(default=0.08, ge=0.01, le=0.5)
+    take_profit: float = Field(default=0.18, ge=0.02, le=2.0)
+
+
+@api.post("/api/backtests/portfolio-eval")
+def portfolio_backtest_eval(body: PortfolioEvalInput, request: Request):
+    """Run strictly causal Walk-Forward backtest across multiple A-share stocks for cross-stock validation."""
+    codes = [c for c in body.codes if re.fullmatch(r"[0-9]{6}", c)][:8]
+    if not codes:
+        return fail(request, 400, "INVALID_STOCK_CODE", "请提供至少一个有效的六位股票代码。")
+
+    hs300_bars = fetch_live_bars("000300", limit=260, secid_override="1.000300") if body.mode == "live" else None
+
+    def _eval_one(code: str) -> dict | None:
+        bars = fetch_live_bars(code, limit=260) if body.mode == "live" else None
+        is_mock = False
+        if not bars:
+            if code not in STOCKS:
+                return None
+            bars = bars_for(code)
+            is_mock = True
+        info = fetch_live_stock(code) if not is_mock else None
+        sname = (info or {}).get("name") or (STOCKS[code].name if code in STOCKS else code)
+        intel_rows = query_intel(query=code, limit=300).get("items", [])
+        if not intel_rows and code in STOCKS:
+            intel_rows = news_for(code)
+        try:
+            res = run_multimodal_backtest(
+                code=code,
+                name=sname,
+                bars=bars,
+                raw_news=intel_rows,
+                hs300_bars=hs300_bars,
+                params={
+                    "capital": body.capital,
+                    "position": body.position,
+                    "position_mode": body.position_mode,
+                    "stop_loss": body.stop_loss,
+                    "take_profit": body.take_profit,
+                },
+                is_mock=is_mock,
+            )
+            m = res["metrics"]
+            return {
+                "code": code,
+                "name": sname,
+                "start": res["start"],
+                "end": res["end"],
+                "trading_days": res["trading_days"],
+                "strategy_return_pct": m["total_return_pct"],
+                "buy_hold_return_pct": m["buy_hold_return_pct"],
+                "hs300_return_pct": m["hs300_return_pct"],
+                "excess_vs_bh_pct": m["excess_vs_buy_hold_pct"],
+                "max_drawdown_pct": m["max_drawdown_pct"],
+                "sharpe_ratio": m["sharpe_ratio"],
+                "calmar_ratio": m["calmar_ratio"],
+                "win_rate_pct": m["win_rate_pct"],
+                "trades": m["trades"],
+                "ml_rank_ic": (res.get("feedback_loop", {}).get("ml_oos_metrics") or {}).get("rank_ic"),
+                "ml_auc": (res.get("feedback_loop", {}).get("ml_oos_metrics") or {}).get("auc"),
+            }
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=min(6, len(codes))) as pool:
+        rows = [r for r in pool.map(_eval_one, codes) if r is not None]
+
+    if not rows:
+        return fail(request, 500, "EVAL_FAILED", "多股回测未能获取足够历史行情。")
+
+    avg_strat = round(sum(r["strategy_return_pct"] for r in rows) / len(rows), 2)
+    avg_bh = round(sum(r["buy_hold_return_pct"] for r in rows) / len(rows), 2)
+    avg_dd = round(sum(r["max_drawdown_pct"] for r in rows) / len(rows), 2)
+    avg_sharpe = round(sum(r["sharpe_ratio"] for r in rows) / len(rows), 2)
+    beat_bh_count = sum(1 for r in rows if r["strategy_return_pct"] > r["buy_hold_return_pct"])
+
+    return {
+        "data": {
+            "stocks": rows,
+            "summary": {
+                "stock_count": len(rows),
+                "avg_strategy_return_pct": avg_strat,
+                "avg_buy_hold_return_pct": avg_bh,
+                "avg_excess_vs_bh_pct": round(avg_strat - avg_bh, 2),
+                "avg_max_drawdown_pct": avg_dd,
+                "avg_sharpe_ratio": avg_sharpe,
+                "beat_buy_hold_count": beat_bh_count,
+            },
+        },
+        "request_id": request.state.request_id,
+        "meta": {"source": "多股池 Walk-Forward 样本外实证引擎", "updated_at": live_timestamp(), "is_mock": False},
         "error": None,
     }
 

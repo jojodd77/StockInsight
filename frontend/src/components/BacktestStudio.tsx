@@ -21,6 +21,7 @@ import {
   type MultimodalBacktestData,
   type RecordItem,
 } from '../api';
+import { PortfolioEvalPanel } from './PortfolioEvalPanel';
 
 export function BacktestStudio({
   code,
@@ -1108,6 +1109,9 @@ export function BacktestStudio({
           </article>
         </section>
       )}
+
+      {/* Walk-Forward Feedback Loop Audit + Cross-Sector 6-Stock Out-of-Sample Benchmark */}
+      <PortfolioEvalPanel result={result} dataMode={dataMode} />
     </div>
   );
 }

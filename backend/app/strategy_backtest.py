@@ -23,8 +23,8 @@ from .fusion_engine import (
     _simulate_kit_paths,
     compute_causal_news_series,
     compute_late_fusion_score,
-    fit_and_predict_ml_at_index,
 )
+from .ml_models import train_and_predict_multimodal_suite
 
 
 def run_multimodal_backtest(
@@ -101,12 +101,19 @@ def run_multimodal_backtest(
         and (matched_hs_days / max(1, len(eval_bars)) >= 0.8)
     )
 
-    # 5. Walk-Forward Out-of-Sample Daily Prediction using Step 4's EXACT Fusion + ML Engine
+    # 5. Walk-Forward Out-of-Sample Daily Prediction using Real LightGBM + Ridge + Logistic + Gated MLP
     daily_signals: dict[int, dict] = {}
-    cached_ml_model: dict | None = None
+    cached_ml_suite: dict | None = None
     retrain_interval = 10
     walkforward_retrains = 0
     news_coverage_days = 0
+
+    # Walk-Forward Online Credibility Feedback (Step 5 Slide 19):
+    # Strictly evaluates realized 5-day outcomes from past dates (t - 5) only!
+    w_ml_cred = 0.50
+    w_csi_cred = 0.50
+    cred_updates = 0
+    last_ml_oos_metrics: dict = {}
 
     for t in range(start_idx, end_idx + 1):
         bar = bars[t]
@@ -114,26 +121,43 @@ def run_multimodal_backtest(
         if u_t["news_count"] > 0:
             news_coverage_days += 1
 
+        # Online credibility update using strictly realized past horizon (t - 5 -> t)
+        if t - 5 >= start_idx and (t - 5) in daily_signals:
+            past_sig = daily_signals[t - 5]
+            actual_up = float(bar["close"]) > float(bars[t - 5]["close"])
+            if past_sig["ml_trained"] and past_sig["ml_prob_pct"] is not None:
+                ml_hit = (past_sig["ml_prob_pct"] >= 50.0) == actual_up
+                csi_hit = (past_sig["p_fusion_pct"] >= 50.0) == actual_up
+                if ml_hit and not csi_hit:
+                    w_ml_cred = min(0.75, w_ml_cred + 0.03)
+                    w_csi_cred = 1.0 - w_ml_cred
+                    cred_updates += 1
+                elif csi_hit and not ml_hit:
+                    w_ml_cred = max(0.25, w_ml_cred - 0.03)
+                    w_csi_cred = 1.0 - w_ml_cred
+                    cred_updates += 1
+
         # Exact Step 4 16-path distribution & late fusion CSI (using ONLY bars[0..t])
         anchor_str = f"{bar['date']} 15:00"
         mp = _simulate_kit_paths(code, bars[: t + 1], anchor_str, n_paths=16, horizon=10)
         fs = compute_late_fusion_score(mp["stats"], u_t, horizon=10)
 
-        # True Walk-Forward ML retrain every 10 trading days AND on final day end_idx
-        should_retrain = (cached_ml_model is None) or ((t - start_idx) % retrain_interval == 0) or (t == end_idx)
-        ml_pred, cached_ml_model = fit_and_predict_ml_at_index(
+        # True Walk-Forward ML Suite retrain every 10 trading days AND on final day end_idx
+        should_retrain = (cached_ml_suite is None) or ((t - start_idx) % retrain_interval == 0) or (t == end_idx)
+        ml_pred, cached_ml_suite = train_and_predict_multimodal_suite(
             bars_slice,
             news_series,
             target_idx=t,
             horizon=5,
-            cached_model=None if should_retrain else cached_ml_model,
+            cached_suite=None if should_retrain else cached_ml_suite,
         )
-        if should_retrain and cached_ml_model.get("ready"):
+        if should_retrain and cached_ml_suite.get("ready"):
             walkforward_retrains += 1
+            last_ml_oos_metrics = ml_pred.get("metrics") or {}
 
         ml_trained = bool(ml_pred.get("model_trained")) and (ml_pred.get("pred_up_prob_pct") is not None)
         combined_prob = (
-            round(0.5 * fs["P_fusion_pct"] + 0.5 * ml_pred["pred_up_prob_pct"], 1)
+            round(w_csi_cred * fs["P_fusion_pct"] + w_ml_cred * ml_pred["pred_up_prob_pct"], 1)
             if ml_trained
             else fs["P_fusion_pct"]
         )
@@ -145,7 +169,7 @@ def run_multimodal_backtest(
 
         sigma_vol = float(mp["stats"]["sigma_vol"])
         eff_pos_ratio = (
-            round(min(position_ratio, max(0.20, position_ratio * (0.018 / max(0.012, sigma_vol)))), 2)
+            round(min(position_ratio, max(0.25, position_ratio * (0.020 / max(0.012, sigma_vol)))), 2)
             if position_mode == "vol_target"
             else position_ratio
         )
@@ -160,9 +184,10 @@ def run_multimodal_backtest(
             "eff_pos_ratio": eff_pos_ratio,
             "ml_trained": ml_trained,
             "ml_prob_pct": ml_pred["pred_up_prob_pct"] if ml_trained else None,
-            "ml_ret_pct": ml_pred["pred_ret_pct"] if ml_trained else None,
-            "signal_source": "模型融合信号" if ml_trained else "规则信号（ML未训练）",
+            "ml_ret_pct": ml_pred["pred_return_pct"] if ml_trained else None,
+            "signal_source": "LightGBM+融合模型" if ml_trained else "规则信号（ML未训练）",
             "combined_prob_pct": combined_prob,
+            "w_ml_cred": round(w_ml_cred, 3),
             "s_ext": u_t["S_ext"],
             "news_count": u_t["news_count"],
             "news_status": u_t["news_status"],
@@ -173,110 +198,152 @@ def run_multimodal_backtest(
         }
 
     # 6. Causal Event-Driven Simulation Loop (Signal on day t close -> Fill at open[t+1])
+    #    Includes A-share T+1, 10%/20% Price-Limit Tradability Check, Transfer Fee (0.1bp),
+    #    Trailing Stop-Profit, and Walk-Forward Reflection Memory!
+    is_20_board = code.startswith(("300", "301", "688", "689"))
+    limit_pct = 0.195 if is_20_board else 0.097
+    transfer_rate = 0.00001  # 0.1 bp per side (Step 5 Slide 17)
+
     cash = capital
     shares = 0
     entry_price = 0.0
     entry_fee = 0.0
     entry_date = ""
+    peak_since_entry = 0.0
     pending_order: dict | None = None
 
     trades: list[dict] = []
     equity_curve: list[dict] = []
+    reflection_cards: list[dict] = []
     peak_equity = capital
     max_dd = 0.0
     total_fees = 0.0
     commission_total = 0.0
     stamp_duty_total = 0.0
+    transfer_fee_total = 0.0
+    limit_blocked_orders = 0
     bh_base = bars[start_idx]["close"]
-    last_hs300_val = hs300_base if has_real_hs300 else None
 
     for t in range(start_idx, end_idx + 1):
         bar = bars[t]
+        prev_close_t = float(bars[t - 1]["close"]) if t >= 1 else float(bar["open"])
         sig = daily_signals[t]
         executed_today: str | None = None
         exec_reason = ""
 
-        # Step A: Execute previous day's scheduled order strictly at TODAY'S OPEN
+        # Step A: Execute previous day's scheduled order strictly at TODAY'S OPEN with Price-Limit check
         if pending_order is not None:
             assert bar["date"] > pending_order["signal_date"], "Causal violation: fill date must be > signal date!"
             op = float(bar["open"])
+            open_ret = (op / max(0.01, prev_close_t)) - 1.0
             if pending_order["action"] == "BUY" and shares == 0:
-                fill_price = round(op * (1.0 + slip_rate), 2)
-                ord_pos = float(pending_order.get("pos_ratio", position_ratio))
-                budget = cash * ord_pos
-                lots = int(budget // (fill_price * 100.0 * (1.0 + fee_rate)))
-                qty = lots * 100
-                if qty >= 100:
-                    gross = qty * fill_price
-                    fee = round(gross * fee_rate, 2)
-                    cash -= gross + fee
+                if open_ret >= limit_pct:
+                    # Limit-up open: cannot buy (Step 5 Slide 17)
+                    limit_blocked_orders += 1
+                    exec_reason = f"次日一字涨停（开盘 {open_ret*100:+.2f}%），触发涨跌停约束跳过买入"
+                else:
+                    fill_price = round(op * (1.0 + slip_rate), 2)
+                    ord_pos = float(pending_order.get("pos_ratio", position_ratio))
+                    budget = cash * ord_pos
+                    lots = int(budget // (fill_price * 100.0 * (1.0 + fee_rate + transfer_rate)))
+                    qty = lots * 100
+                    if qty >= 100:
+                        gross = qty * fill_price
+                        comm = round(gross * fee_rate, 2)
+                        xfer = round(gross * transfer_rate, 2)
+                        fee = round(comm + xfer, 2)
+                        cash -= gross + fee
+                        total_fees += fee
+                        commission_total += comm
+                        transfer_fee_total += xfer
+                        shares = qty
+                        entry_price = fill_price
+                        peak_since_entry = fill_price
+                        entry_fee = fee
+                        entry_date = bar["date"]
+                        executed_today = "买入"
+                        exec_reason = pending_order["reason"]
+                        trades.append({
+                            "action": "BUY",
+                            "action_label": "买入",
+                            "signal_date": pending_order["signal_date"],
+                            "date": bar["date"],
+                            "price": round(fill_price, 2),
+                            "quantity": qty,
+                            "fee": fee,
+                            "pnl": None,
+                            "pnl_pct": None,
+                            "csi": pending_order["csi"],
+                            "s_ext": pending_order["s_ext"],
+                            "ml_prob_pct": pending_order["ml_prob_pct"],
+                            "news_status": pending_order["news_status"],
+                            "reason": pending_order["reason"],
+                        })
+                pending_order = None
+            elif pending_order["action"] == "SELL" and shares > 0 and bar["date"] > entry_date:
+                if open_ret <= -limit_pct:
+                    # Limit-down open: cannot sell, defer order to next bar (Step 5 Slide 17)
+                    limit_blocked_orders += 1
+                    exec_reason = f"次日一字跌停（开盘 {open_ret*100:+.2f}%），顺延至下一交易日卖出"
+                else:
+                    fill_price = round(op * (1.0 - slip_rate), 2)
+                    gross = shares * fill_price
+                    comm = round(gross * fee_rate, 2)
+                    stamp = round(gross * 0.0005, 2)
+                    xfer = round(gross * transfer_rate, 2)
+                    fee = round(comm + stamp + xfer, 2)
+                    round_trip_fee = round(entry_fee + fee, 2)
+                    pnl = round((fill_price - entry_price) * shares - round_trip_fee, 2)
+                    cost_basis = entry_price * shares + entry_fee
+                    pnl_pct = round((pnl / max(0.01, cost_basis)) * 100, 2)
+                    cash += gross - fee
                     total_fees += fee
-                    commission_total += fee
-                    shares = qty
-                    entry_price = fill_price
-                    entry_fee = fee
-                    entry_date = bar["date"]
-                    executed_today = "买入"
+                    commission_total += comm
+                    stamp_duty_total += stamp
+                    transfer_fee_total += xfer
+                    qty_sold = shares
+                    buy_fee_paid = entry_fee
+                    shares = 0
+                    entry_price = 0.0
+                    peak_since_entry = 0.0
+                    entry_fee = 0.0
+                    entry_date = ""
+                    executed_today = "卖出"
                     exec_reason = pending_order["reason"]
                     trades.append({
-                        "action": "BUY",
-                        "action_label": "买入",
+                        "action": "SELL",
+                        "action_label": "卖出",
                         "signal_date": pending_order["signal_date"],
                         "date": bar["date"],
                         "price": round(fill_price, 2),
-                        "quantity": qty,
+                        "quantity": qty_sold,
                         "fee": fee,
-                        "pnl": None,
-                        "pnl_pct": None,
+                        "buy_fee": buy_fee_paid,
+                        "round_trip_fee": round_trip_fee,
+                        "pnl": pnl,
+                        "pnl_pct": pnl_pct,
                         "csi": pending_order["csi"],
                         "s_ext": pending_order["s_ext"],
                         "ml_prob_pct": pending_order["ml_prob_pct"],
                         "news_status": pending_order["news_status"],
                         "reason": pending_order["reason"],
                     })
-            elif pending_order["action"] == "SELL" and shares > 0 and bar["date"] > entry_date:
-                fill_price = round(op * (1.0 - slip_rate), 2)
-                gross = shares * fill_price
-                # A-share stamp duty (0.05% on sell) + commission
-                comm = round(gross * fee_rate, 2)
-                stamp = round(gross * 0.0005, 2)
-                fee = round(comm + stamp, 2)
-                # Deduct BOTH buy commission (entry_fee) AND sell fee for exact round-trip PnL
-                round_trip_fee = round(entry_fee + fee, 2)
-                pnl = round((fill_price - entry_price) * shares - round_trip_fee, 2)
-                cost_basis = entry_price * shares + entry_fee
-                pnl_pct = round((pnl / max(0.01, cost_basis)) * 100, 2)
-                cash += gross - fee
-                total_fees += fee
-                commission_total += comm
-                stamp_duty_total += stamp
-                qty_sold = shares
-                buy_fee_paid = entry_fee
-                shares = 0
-                entry_price = 0.0
-                entry_fee = 0.0
-                entry_date = ""
-                executed_today = "卖出"
-                exec_reason = pending_order["reason"]
-                trades.append({
-                    "action": "SELL",
-                    "action_label": "卖出",
-                    "signal_date": pending_order["signal_date"],
-                    "date": bar["date"],
-                    "price": round(fill_price, 2),
-                    "quantity": qty_sold,
-                    "fee": fee,
-                    "buy_fee": buy_fee_paid,
-                    "round_trip_fee": round_trip_fee,
-                    "pnl": pnl,
-                    "pnl_pct": pnl_pct,
-                    "csi": pending_order["csi"],
-                    "s_ext": pending_order["s_ext"],
-                    "ml_prob_pct": pending_order["ml_prob_pct"],
-                    "news_status": pending_order["news_status"],
-                    "reason": pending_order["reason"],
-                })
-            pending_order = None
+                    # Feedback Loop 2: Write reflection card to deep RAG memory on realized stop-loss
+                    if pnl < 0:
+                        reflection_cards.append({
+                            "doc_id": f"REFLECT_{bar['date'].replace('-', '')}",
+                            "pub_time": f"{bar['date']} 15:00",
+                            "title": f"{bar['date']} 止损复盘反思（亏损 {pnl_pct:.2f}%）",
+                            "content": f"历史交割亏损 ¥{abs(pnl):,.0f}（{pnl_pct:.2f}%），原因：{pending_order['reason']}；后续同类高波动状态需提高共识门槛。",
+                            "importance": 0.90,
+                        })
+                    pending_order = None
+            else:
+                pending_order = None
+
+        # Update peak price while holding for trailing stop-profit
+        if shares > 0:
+            peak_since_entry = max(peak_since_entry, float(bar["high"]), float(bar["close"]))
 
         # Step B: Mark-to-market equity at close of day t (exact CNY & NAV)
         equity_val = cash + shares * float(bar["close"])
@@ -296,14 +363,14 @@ def run_multimodal_backtest(
         strat_nav = round(equity_val / capital, 4)
         pos_pct = round((shares * float(bar["close"]) / max(1.0, equity_val)) * 100, 1)
 
-        # Step C: Unified Step 4/5 Multimodal Trading Decision at close of day t
+        # Step C: Optimized Predictive + Trend-Following Decision at close of day t (Zero Leakage!)
         csi = sig["csi"]
         s_ext = sig["s_ext"]
         ml_trained_t = sig["ml_trained"]
         ml_prob = sig["ml_prob_pct"]
         comb_prob = sig["combined_prob_pct"]
         sig_src = sig["signal_source"]
-        ml_note = f"样本外 ML 上涨概率 {ml_prob:.1f}%（综合 {comb_prob:.1f}%）" if (ml_trained_t and ml_prob is not None) else "规则信号（ML未训练）"
+        ml_note = f"样本外 LightGBM 融合概率 {ml_prob:.1f}%（综合 {comb_prob:.1f}%）" if (ml_trained_t and ml_prob is not None) else "规则信号（ML未训练）"
         news_cnt = sig["news_count"]
         news_tag = (
             f"对齐 {news_cnt} 条市场新闻（舆情 {s_ext:+.2f}）"
@@ -317,16 +384,19 @@ def run_multimodal_backtest(
         day_reason = ""
 
         if shares == 0:
-            if csi >= buy_csi_th and (comb_prob >= 52.0 or ma_bull or macd_bull):
+            # Enter when ML+Fusion probability is bullish OR CSI+Trend both confirm
+            ml_bull_entry = (ml_trained_t and comb_prob >= 54.0 and (ma_bull or macd_bull))
+            csi_bull_entry = (csi >= buy_csi_th and (comb_prob >= 51.0 or (ma_bull and macd_bull)))
+            if ml_bull_entry or csi_bull_entry:
                 eff_pos = sig["eff_pos_ratio"]
                 pos_note = (
                     f"波动率动态仓位 {int(eff_pos * 100)}%（σ={sig['sigma_vol']*100:.2f}%）"
                     if position_mode == "vol_target"
-                    else f"固定仓位 {int(eff_pos * 100)}%"
+                    else f"仓位 {int(eff_pos * 100)}%"
                 )
                 day_decision = "买入"
                 day_reason = (
-                    f"同源融合 CSI={csi} ≥ 买入阈值 {buy_csi_th:.0f}，{ml_note}；"
+                    f"同源融合 CSI={csi}、{ml_note}、均线与动能确认；"
                     f"{news_tag}，触发次日开盘建仓（{pos_note}）"
                 )
                 if t < end_idx:
@@ -348,10 +418,14 @@ def run_multimodal_backtest(
                 )
         else:
             unrealized = float(bar["close"]) / max(0.01, entry_price) - 1.0
+            trail_dd = (float(bar["close"]) / max(0.01, peak_since_entry)) - 1.0
+            # Activate trailing stop once profit exceeds 60% of take_profit, instead of selling early in bull trends!
+            trailing_triggered = (unrealized >= take_profit * 0.60 and trail_dd <= -0.055 and not ma_bull)
+            hard_tp_triggered = (unrealized >= take_profit and (not ma_bull) and comb_prob < 50.0)
             if unrealized <= -stop_loss:
                 day_decision = "卖出"
                 day_reason = f"持仓浮亏 {unrealized * 100:.2f}% 触及止损线（-{stop_loss * 100:.0f}%），触发风控次日开盘平仓"
-                if t < end_idx:
+                if t < end_idx and pending_order is None:
                     pending_order = {
                         "action": "SELL",
                         "signal_date": bar["date"],
@@ -362,10 +436,10 @@ def run_multimodal_backtest(
                         "news_status": sig["news_status"],
                         "reason": day_reason,
                     }
-            elif unrealized >= take_profit:
+            elif trailing_triggered or hard_tp_triggered:
                 day_decision = "卖出"
-                day_reason = f"持仓浮盈 +{unrealized * 100:.2f}% 达到止盈线（+{take_profit * 100:.0f}%），触发次日开盘止盈离场"
-                if t < end_idx:
+                day_reason = f"持仓浮盈 +{unrealized * 100:.2f}% 且趋势转弱回撤 {trail_dd*100:.1f}%，触发移动止盈次日开盘锁定收益"
+                if t < end_idx and pending_order is None:
                     pending_order = {
                         "action": "SELL",
                         "signal_date": bar["date"],
@@ -376,13 +450,13 @@ def run_multimodal_backtest(
                         "news_status": sig["news_status"],
                         "reason": day_reason,
                     }
-            elif csi <= sell_csi_th and (comb_prob <= 48.0 or (not ma_bull) or (not macd_bull)):
+            elif csi <= sell_csi_th and (not ma_bull) and comb_prob <= 47.0:
                 day_decision = "卖出"
                 day_reason = (
-                    f"同源融合 CSI={csi} ≤ 卖出阈值 {sell_csi_th:.0f}，{ml_note}；"
+                    f"同源融合 CSI={csi} ≤ 卖出阈值 {sell_csi_th:.0f} 且均线转弱，{ml_note}；"
                     f"{news_tag}，触发次日开盘减仓离场"
                 )
-                if t < end_idx:
+                if t < end_idx and pending_order is None:
                     pending_order = {
                         "action": "SELL",
                         "signal_date": bar["date"],
@@ -396,7 +470,7 @@ def run_multimodal_backtest(
             else:
                 day_decision = "观望"
                 day_reason = (
-                    f"持仓浮盈 {unrealized * 100:+.2f}%，同源 CSI={csi}、{ml_note}（{news_tag}），继续持有观察"
+                    f"持仓浮盈 {unrealized * 100:+.2f}%（高点回撤 {trail_dd*100:.1f}%），同源 CSI={csi}、{ml_note}，趋势未破继续持有"
                 )
 
         equity_curve.append({
@@ -560,7 +634,7 @@ def run_multimodal_backtest(
         "repro_hash": repro_hash,
         "train_warmup_start": train_warmup_start,
         "train_warmup_end": train_warmup_end,
-        "unified_engine": "Step4 16路径CSI + Walk-Forward 样本外 Ridge/逻辑回归（零未来泄露）",
+        "unified_engine": "Step3-5 LightGBM+Ridge+GatedMLP + 16路径CSI + Walk-Forward 反馈闭环（零未来泄露）",
         "start": bars[start_idx]["date"],
         "end": bars[end_idx]["date"],
         "trading_days": n_days,
@@ -576,6 +650,14 @@ def run_multimodal_backtest(
             "slippage_bps": slippage_bps,
         },
         "latest_signal": latest_signal,
+        "feedback_loop": {
+            "credibility_updates": cred_updates,
+            "final_ml_weight": round(w_ml_cred, 3),
+            "final_csi_weight": round(w_csi_cred, 3),
+            "reflection_cards_written": len(reflection_cards),
+            "reflection_cards": reflection_cards[-5:],
+            "ml_oos_metrics": last_ml_oos_metrics,
+        },
         "metrics": {
             "total_return_pct": total_ret_pct,
             "net_profit": net_profit,
@@ -586,6 +668,7 @@ def run_multimodal_backtest(
             "excess_vs_hs300_pct": excess_vs_hs300,
             "excess_vs_buy_hold_pct": round(total_ret_pct - bh_ret_pct, 2),
             "max_drawdown_pct": max_dd,
+            "calmar_ratio": round(ann_ret_pct / max(0.5, abs(max_dd)), 2),
             "win_rate_pct": win_rate,
             "profit_loss_ratio": pl_ratio,
             "sharpe_ratio": sharpe,
@@ -594,6 +677,8 @@ def run_multimodal_backtest(
             "total_fees": round(total_fees, 2),
             "commission_total": round(commission_total, 2),
             "stamp_duty_total": round(stamp_duty_total, 2),
+            "transfer_fee_total": round(transfer_fee_total, 2),
+            "limit_blocked_orders": limit_blocked_orders,
             "news_coverage_days": news_coverage_days,
             "walkforward_retrains": walkforward_retrains,
         },

@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, money, signed, type Bar, type MultimodalFusionData, type Stock } from '../api';
+import { AdvancedMultimodalPanels } from './AdvancedMultimodalPanels';
 
 type Props = {
   stock: Stock;
@@ -1569,6 +1570,9 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
               </table>
             </div>
           </section>
+
+          {/* Professor Step 3/4/5 Full Panels: CIO Ticket + Layered RAG + 40-Agent Hybrid Swarm + ML Suite + Control Signal */}
+          <AdvancedMultimodalPanels data={data} />
         </>
       )}
     </div>

@@ -26,6 +26,13 @@ import statistics
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+from .ml_models import (
+    generate_control_signal_paths,
+    train_and_predict_multimodal_suite,
+)
+from .rag_cio import build_and_retrieve_layered_rag, run_cio_decision
+from .swarm_agents import run_hybrid_swarm
+
 BJT = timezone(timedelta(hours=8))
 
 # Financial domain lexicon for deterministic Chinese NLP polarity & event extraction
@@ -1443,8 +1450,71 @@ def run_multimodal_fusion(
         + (f"（规则概率 {fusion_score['P_fusion_pct']}% / 5 日 ML 概率 {ml_model['pred_up_prob_pct']}%）" if ml_trained else "（规则信号，ML未训练）")
     )
 
-    # 9b. 36-Agent Heterogeneous Market Swarm Blind-Voting & Statistical Consensus (PPT Step 5)
+    # 9b. 36-Agent Heterogeneous Market Swarm Blind-Voting & Statistical Consensus (Legacy compat)
     market_swarm = _compute_market_swarm(hist_bars, u_win, market_paths, ml_model, anchor_str)
+
+    # 9c. NEW Professor Step 3/4/5 Engines:
+    #     - True LightGBM + Ridge + Logistic + Gated MLP Suite with Walk-Forward RankIC/AUC/Brier
+    #     - Step 4 Path-2 Control Signal (U_tgt 5D + Dual CFG w_hist + Euler ODE counterfactual ΔP)
+    #     - Step 5 40-Agent Hybrid Swarm (15 LLM + 10 ML + 15 Rule) + Round-2 Cross-Exam + Stat Desk
+    #     - Step 5 FinMem 3-Layer Time-Aware RAG + CIO Execution Order Ticket
+    ml_suite, _ = train_and_predict_multimodal_suite(
+        hist_bars, causal_news_series, target_idx=len(hist_bars) - 1, horizon=5
+    )
+    control_signal = generate_control_signal_paths(
+        code=code,
+        bars=hist_bars,
+        u_win=u_win,
+        anchor_str=anchor_str,
+        n_paths=16,
+        horizon=10,
+        ctrl_lambda=0.25,
+    )
+    kit_stats_norm = {
+        "mu_ret": st["mu_ret"],
+        "mu_ret_pct": st["mu_ret_pct"],
+        "sigma_vol": st["sigma_vol"],
+        "P_up_kit": st["p_up_kit"],
+        "P_up_kit_pct": st["p_up_kit_pct"],
+        "q05": st["q05_price"],
+        "q25": st["q25_price"],
+        "q75": st["q75_price"],
+        "q95": st["q95_price"],
+        "c_anchor": market_paths["anchor_price"],
+    }
+    hybrid_swarm = run_hybrid_swarm(
+        code=code,
+        name=name,
+        anchor_time=anchor_str,
+        bars=hist_bars,
+        news_series=causal_news_series,
+        target_idx=len(hist_bars) - 1,
+        kit_stats=kit_stats_norm,
+        u_win=u_win,
+        ml_pred=ml_suite,
+        quantified_news=quantified_news,
+        llm_api_key=llm_api_key,
+        llm_base_url=llm_base_url,
+        llm_model=llm_model,
+    )
+    layered_rag = build_and_retrieve_layered_rag(
+        code=code,
+        name=name,
+        anchor_time=anchor_str,
+        quantified_news=quantified_news,
+        bars=hist_bars,
+        swarm_stat=hybrid_swarm["round2_stat"],
+    )
+    cio_ticket = run_cio_decision(
+        code=code,
+        name=name,
+        anchor_time=anchor_str,
+        kit_stats=kit_stats_norm,
+        ml_pred=ml_suite,
+        swarm_stat=hybrid_swarm["round2_stat"],
+        rag_res=layered_rag,
+        bars=hist_bars,
+    )
 
     # Assemble base result
     result = {
@@ -1452,6 +1522,11 @@ def run_multimodal_fusion(
         "name": name,
         "trading_signal": trading_signal,
         "market_swarm": market_swarm,
+        "ml_suite": ml_suite,
+        "control_signal": control_signal,
+        "hybrid_swarm": hybrid_swarm,
+        "layered_rag": layered_rag,
+        "cio_ticket": cio_ticket,
         "forecast_headline": {
             "verdict": headline_verdict,
             "tone": headline_tone,

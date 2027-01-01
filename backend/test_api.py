@@ -134,6 +134,62 @@ class ApiTests(unittest.TestCase):
         r2 = self.client.get('/api/stocks/000001/fusion?mode=mock')
         self.assertEqual(swarm, r2.json()['data']['market_swarm'])
 
+    def test_step3_4_5_ml_control_hybrid_swarm_and_rag_cio(self):
+        r = self.client.get('/api/stocks/600519/fusion?mode=mock')
+        self.assertEqual(r.status_code, 200)
+        d = r.json()['data']
+        # 1. Real ML suite trained with OOS metrics
+        ml = d['ml_suite']
+        self.assertTrue(ml['model_trained'])
+        self.assertGreaterEqual(len(ml['models_used']), 2)
+        self.assertIn('multimodal_fusion', ml['ablation'])
+        # 2. Control Signal zero-fallback < 1e-6 & valid non-negative shadows
+        ctrl = d['control_signal']
+        self.assertLess(ctrl['zero_fallback_max_err'], 1e-6)
+        self.assertGreaterEqual(ctrl['u_tgt_first_step']['r_up'], 0.0)
+        self.assertGreaterEqual(ctrl['u_tgt_first_step']['r_dn'], 0.0)
+        # 3. 40-Agent Hybrid Swarm (15 LLM + 10 ML + 15 Rule)
+        hs = d['hybrid_swarm']
+        r2s = hs['round2_stat']
+        self.assertEqual(r2s['total_agents'], 40)
+        self.assertEqual(r2s['by_executor_type']['llm']['count'], 15)
+        self.assertEqual(r2s['by_executor_type']['ml']['count'], 10)
+        self.assertEqual(r2s['by_executor_type']['rule']['count'], 15)
+        # 4. Layered RAG strict timestamp filter + CIO Execution Order Ticket
+        rag = d['layered_rag']
+        self.assertEqual(rag['filtered_future_docs'], 0)
+        self.assertGreaterEqual(rag['layer_counts']['deep'], 4)
+        cio = d['cio_ticket']
+        self.assertIn(cio['signal'], ('BUY', 'SELL', 'HOLD'))
+        self.assertGreaterEqual(cio['target_weight'], 0.0)
+        self.assertLessEqual(cio['target_weight'], 1.0)
+
+    def test_layered_rag_blocks_future_documents(self):
+        from app.rag_cio import build_and_retrieve_layered_rag
+        from app.research import bars_for
+        bars = bars_for('600519')
+        future_news = [
+            {'evidence_id': 'FUT1', 'title': '未来年报剧透', 'pub_time': '2099-01-01 15:00', 'sentiment_score': 0.9, 'impact_intensity': 0.9},
+            {'evidence_id': 'PAST1', 'title': '历史公告', 'pub_time': '2026-01-10 10:00', 'sentiment_score': 0.5, 'impact_intensity': 0.7},
+        ]
+        res = build_and_retrieve_layered_rag('600519', '贵州茅台', '2026-06-01 11:30', future_news, bars[:50], {'polarization': 0.2})
+        self.assertEqual(res['filtered_future_docs'], 1)
+        ids = [d['doc_id'] for d in res['retrieved']]
+        self.assertNotIn('FUT1', ids)
+
+    def test_step5_multimodal_backtest_t1_and_price_limit(self):
+        from app.strategy_backtest import run_multimodal_backtest
+        from app.research import bars_for
+        bars = bars_for('600519')
+        res = run_multimodal_backtest('600519', '贵州茅台', bars, [], None, {'capital': 500000, 'position': 0.8}, is_mock=True)
+        self.assertTrue(res['causal_verified'])
+        self.assertIn('feedback_loop', res)
+        self.assertIn('calmar_ratio', res['metrics'])
+        self.assertIn('limit_blocked_orders', res['metrics'])
+        for tr in res['trades']:
+            self.assertGreater(tr['date'], tr['signal_date'])
+            self.assertEqual(tr['quantity'] % 100, 0)
+
 
 if __name__ == '__main__':
     unittest.main()
