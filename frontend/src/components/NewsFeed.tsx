@@ -75,7 +75,7 @@ export function NewsFeed({
         query: q,
         source: src,
         sort,
-        limit: '60',
+        limit: '200',
       });
       const res = await api<{ total: number; items: IntelItem[] }>(`/api/intel?${qs.toString()}`);
       setItems(res.data.items);

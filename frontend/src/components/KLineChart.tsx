@@ -300,7 +300,7 @@ export function KLineChart({
             markers.push({
               time: b.date as Time,
               position: 'belowBar',
-              color: '#fbbf24',
+              color: theme === 'light' ? '#b45309' : '#fbbf24',
               shape: 'arrowUp',
               text: b.vol_ratio ? `放量 ${b.vol_ratio.toFixed(1)}x` : '放量',
             });

@@ -47,7 +47,7 @@ export function ScreenerView({
       setOnlyGolden(false);
     } else if (next === 'bull') {
       setMaxPe(200);
-      setMinChange(0);
+      setMinChange(-10);
       setOnlyGolden(true);
     } else if (next === 'value') {
       setMaxPe(22);

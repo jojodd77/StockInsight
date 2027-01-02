@@ -229,10 +229,16 @@ export function StockCompare({
                     </td>
                     <td style={{ fontFamily: 'inherit', color: 'var(--text-secondary)' }}>{s.industry}</td>
                     <td><strong>{money(s.price)}</strong></td>
-                    <td className={s.change_percent >= 0 ? 'up-text' : 'down-text'}>
+                    <td
+                      className={s.change_percent > 0 ? 'up-text' : s.change_percent < 0 ? 'down-text' : ''}
+                      style={{ color: s.change_percent === 0 ? 'var(--text-muted)' : undefined }}
+                    >
                       {signed(s.change_percent)}%
                     </td>
-                    <td className={(c?.lastPct ?? 0) >= 0 ? 'up-text' : 'down-text'}>
+                    <td
+                      className={(c?.lastPct ?? 0) > 0 ? 'up-text' : (c?.lastPct ?? 0) < 0 ? 'down-text' : ''}
+                      style={{ color: c?.lastPct === 0 ? 'var(--text-muted)' : undefined }}
+                    >
                       {c ? `${signed(c.lastPct)}%` : '—'}
                     </td>
                     <td>{s.market_cap || '—'}</td>

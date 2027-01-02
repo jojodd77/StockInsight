@@ -2129,6 +2129,16 @@ button {
   color: var(--text-muted);
 }
 
+[data-theme='light'] .glass-btn.starred {
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.tool-res-row span {
+  white-space: nowrap;
+}
+
 .bento-equal-row {
   align-items: stretch;
 }
