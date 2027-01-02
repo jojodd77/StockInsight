@@ -158,7 +158,7 @@ export function ScreenerView({
       <article className="glass-card card-pad">
         <div className="card-header" style={{ marginBottom: 12 }}>
           <div className="card-title-group">
-            <h2>筛选结果 ({filtered.length} / {items.length})</h2>
+            <h2>{loading ? '正在拉取实时多因子指标...' : `筛选结果 (${filtered.length} / ${items.length})`}</h2>
             <p>点击任意行即可跳转查看该股完整 K 线与 AI 诊断</p>
           </div>
         </div>
@@ -194,7 +194,10 @@ export function ScreenerView({
                     </td>
                     <td style={{ fontFamily: 'inherit', color: 'var(--text-secondary)' }}>{s.industry}</td>
                     <td><strong>{money(s.price)}</strong></td>
-                    <td className={s.change_percent >= 0 ? 'up-text' : 'down-text'} style={{ fontWeight: 700 }}>
+                    <td
+                      className={s.change_percent > 0 ? 'up-text' : s.change_percent < 0 ? 'down-text' : ''}
+                      style={{ fontWeight: 700, color: s.change_percent === 0 ? 'var(--text-muted)' : undefined }}
+                    >
                       {signed(s.change_percent)}%
                     </td>
                     <td>{s.pe_ttm.toFixed(1)}x</td>

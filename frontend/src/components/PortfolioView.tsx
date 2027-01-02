@@ -115,11 +115,11 @@ export function PortfolioView({
           <span style={{ display: 'block', fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>持仓总成本</span>
           <strong className="mono" style={{ fontSize: 24 }}>¥{money(totalCost)}</strong>
         </article>
-        <article className="glass-card card-pad" style={{ padding: '18px 20px' }}>
+        <article className="glass-card card-pad" style={{ padding: '18px 20px', overflow: 'hidden' }}>
           <span style={{ display: 'block', fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>累计浮动盈亏</span>
-          <strong className={`mono ${totalPnl >= 0 ? 'up-text' : 'down-text'}`} style={{ fontSize: 24 }}>
-            {totalPnl >= 0 ? '+' : ''}¥{money(totalPnl)}
-            <small style={{ fontSize: 13, marginLeft: 6 }}>({signed(totalPnlPct)}%)</small>
+          <strong className={`mono ${totalPnl >= 0 ? 'up-text' : 'down-text'}`} style={{ fontSize: 20, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6 }}>
+            <span>{totalPnl >= 0 ? '+' : ''}¥{money(totalPnl)}</span>
+            <small style={{ fontSize: 12.5 }}>({signed(totalPnlPct)}%)</small>
           </strong>
         </article>
         <article className="glass-card card-pad" style={{ padding: '18px 20px' }}>

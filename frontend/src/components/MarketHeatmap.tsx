@@ -66,8 +66,8 @@ export function MarketHeatmap({
                   <div className="mono">
                     <div style={{ fontSize: 17, fontWeight: 700 }}>{money(s.price)}</div>
                     <div
-                      style={{ fontSize: 13, fontWeight: 700 }}
-                      className={isUp ? 'up-text' : 'down-text'}
+                      style={{ fontSize: 13, fontWeight: 700, color: s.change_percent === 0 ? 'var(--text-muted)' : undefined }}
+                      className={s.change_percent > 0 ? 'up-text' : s.change_percent < 0 ? 'down-text' : ''}
                     >
                       {signed(s.change_percent)}%
                     </div>
@@ -122,19 +122,29 @@ export function MarketHeatmap({
             </div>
           </div>
           <div className="rank-list">
-            {[...sorted].reverse().slice(0, 4).map((s, i) => (
-              <button key={s.code} type="button" className="rank-row" onClick={() => onSelect(s.code)}>
-                <span className="rank-num mono">0{i + 1}</span>
-                <span className="rank-name">
-                  <b>{s.name}</b>
-                  <small className="mono">{s.code} · {s.industry}</small>
-                </span>
-                <span className="mono" style={{ fontWeight: 600 }}>{money(s.price)}</span>
-                <span className={`mono ${s.change_percent >= 0 ? 'up-text' : 'down-text'}`} style={{ fontWeight: 700 }}>
-                  {signed(s.change_percent)}%
-                </span>
-              </button>
-            ))}
+            {sorted.filter((s) => s.change_percent < 0).length === 0 ? (
+              <div style={{ padding: '18px 8px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                当前股票池暂无下跌标的
+              </div>
+            ) : (
+              [...sorted]
+                .filter((s) => s.change_percent < 0)
+                .reverse()
+                .slice(0, 4)
+                .map((s, i) => (
+                  <button key={s.code} type="button" className="rank-row" onClick={() => onSelect(s.code)}>
+                    <span className="rank-num mono">0{i + 1}</span>
+                    <span className="rank-name">
+                      <b>{s.name}</b>
+                      <small className="mono">{s.code} · {s.industry}</small>
+                    </span>
+                    <span className="mono" style={{ fontWeight: 600 }}>{money(s.price)}</span>
+                    <span className="mono down-text" style={{ fontWeight: 700 }}>
+                      {signed(s.change_percent)}%
+                    </span>
+                  </button>
+                ))
+            )}
           </div>
         </article>
       </div>

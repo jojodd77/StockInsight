@@ -179,6 +179,8 @@ def _fetch_live_stock_tencent(code: str) -> dict | None:
         prev = float(parts[4]) if parts[4] else price
         op = float(parts[5]) if parts[5] else price
         vol = int(float(parts[6])) if parts[6] else 0
+        if code.startswith(("688", "689")) and vol >= 100:
+            vol = vol // 100  # Tencent returns shares (股) for STAR board; normalize to lots (手)
         hi = float(parts[33]) if parts[33] else price
         lo = float(parts[34]) if parts[34] else price
         turn = float(parts[38]) if parts[38] else 0.0
@@ -349,6 +351,9 @@ def fetch_live_bars_30m(code: str, limit: int = 640) -> list[dict] | None:
             if isinstance(r, list) and len(r) >= 6:
                 ts_raw = str(r[0])
                 ts_fmt = f"{ts_raw[:4]}-{ts_raw[4:6]}-{ts_raw[6:8]} {ts_raw[8:10]}:{ts_raw[10:12]}" if len(ts_raw) >= 12 else ts_raw
+                raw_vol = int(float(r[5]))
+                if code.startswith(("688", "689")) and raw_vol >= 100:
+                    raw_vol = raw_vol // 100
                 raw_rows.append(
                     dict(
                         date=ts_fmt,
@@ -356,7 +361,7 @@ def fetch_live_bars_30m(code: str, limit: int = 640) -> list[dict] | None:
                         close=float(r[2]),
                         high=float(r[3]),
                         low=float(r[4]),
-                        volume=int(float(r[5])),
+                        volume=raw_vol,
                     )
                 )
         if raw_rows:
@@ -380,6 +385,9 @@ def _fetch_bars_tencent(code: str, limit: int = 260, secid_override: str | None 
     for r in rows:
         if not isinstance(r, list) or len(r) < 6:
             continue
+        raw_vol = int(float(r[5]))
+        if code.startswith(("688", "689")) and not secid_override and raw_vol >= 100:
+            raw_vol = raw_vol // 100  # Tencent returns shares (股) for STAR board; normalize to lots (手)
         raw_rows.append(
             dict(
                 date=str(r[0])[:10],
@@ -387,7 +395,7 @@ def _fetch_bars_tencent(code: str, limit: int = 260, secid_override: str | None 
                 close=float(r[2]),
                 high=float(r[3]),
                 low=float(r[4]),
-                volume=int(float(r[5])),
+                volume=raw_vol,
             )
         )
     return enrich_bars(raw_rows, code) if raw_rows else None

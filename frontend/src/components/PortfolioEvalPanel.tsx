@@ -129,7 +129,7 @@ export function PortfolioEvalPanel({
               <BarChart3 size={16} style={{ color: 'var(--accent)' }} />
               跨行业 6 股池样本外批量实证（对比买入持有 Buy &amp; Hold）
             </h2>
-            <p>避免单只牛股幸存者偏差：在白酒、新能源、汽车、银行、保险 6 只龙头标的同一 120 交易日样本外窗口上统一检验收益与回撤</p>
+            <p>避免单只牛股幸存者偏差：在白酒、新能源、汽车、银行、保险 5 大行业共 6 只龙头标的同一 120 交易日样本外窗口上统一检验收益与回撤</p>
           </div>
           <button
             type="button"

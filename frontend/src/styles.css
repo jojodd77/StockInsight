@@ -102,7 +102,7 @@
   --neutral: #64748b;
   --neutral-bg: rgba(100, 116, 139, 0.12);
 
-  --ma5: #d97706;
+  --ma5: #b45309;
   --ma10: #0284c7;
   --ma20: #7c3aed;
   --boll: rgba(99, 102, 241, 0.35);
@@ -2118,7 +2118,7 @@ button {
 
 .app-footer {
   margin-top: 28px;
-  padding: 16px 4px 0;
+  padding: 16px 4px 76px;
   border-top: 1px solid var(--border-glass);
   display: flex;
   flex-wrap: wrap;
