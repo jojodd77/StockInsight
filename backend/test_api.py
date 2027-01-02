@@ -217,6 +217,16 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(dt['turns']), 5)
         self.assertEqual([t['role'] for t in dt['turns']], ['bull', 'bear', 'bear', 'bull', 'judge'])
 
+    def test_torch_gated_temporal_net_inference(self):
+        r = self.client.get('/api/stocks/600519/fusion?mode=mock')
+        self.assertEqual(r.status_code, 200)
+        tm = r.json()['data'].get('torch_model')
+        self.assertIsInstance(tm, dict)
+        self.assertTrue(tm.get('available'))
+        self.assertGreater(tm.get('param_count', 0), 10000)
+        self.assertGreaterEqual(tm.get('pred_up_prob_pct', -1), 0.0)
+        self.assertLessEqual(tm.get('pred_up_prob_pct', 101), 100.0)
+
 
 if __name__ == '__main__':
     unittest.main()

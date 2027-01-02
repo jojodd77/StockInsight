@@ -16,8 +16,9 @@ StockInsight 采用前后端分离架构（React 19 + TypeScript + Vite / FastAP
    - 实时计算 KiT 5 维相对对数 K 线特征（`r_gap / r_body / r_up / r_dn / v_t`）、MA5/10/20、BOLL、RSI(14)、MACD 与放量/涨跌停标记；前端集成 **TradingView Lightweight Charts** + **Apache ECharts** 双引擎。
 2. **多源场外情报清洗与严格时间截断（`backend/adapter.py`、`cleaner.py`、`db.py`）**
    - 聚合东方财富新闻、巨潮资讯公告与 Playwright 新浪动态页；HTML 正文清洗、SHA-256 去重、统一换算北京时间 `+08:00`，入库与 SQL 查询双层拦截未来日期日历提醒（`pub_time <= T_anchor`），午盘锚点（`< 15:00`）强制排除当日未收盘日线。
-3. **真正训练的多模态机器学习套件与 Step 4 Control Signal（`backend/app/ml_models.py`、`backend/train_models.py`）**
-   - 16 维跨模态特征（12 维场内盘面 + 4 维场外新闻及 `S_ext × vol` 交互项），基于 `lightgbm` 与 `scikit-learn` 真实训练 **LightGBM (GBDT) + L2 Ridge + L2 Logistic + 自适应门控融合 MLP（Gated MLP）**。
+3. **真正训练的多模态机器学习套件、PyTorch 深度时序小模型与 Step 4 Control Signal（`backend/app/ml_models.py`、`torch_ts_model.py`、`train_models.py`、`train_torch_model.py`）**
+   - **表格机器学习套件**：16 维跨模态特征（12 维场内盘面 + 4 维场外新闻及 `S_ext × vol` 交互项），基于 `lightgbm` 与 `scikit-learn` 真实训练 **LightGBM (GBDT) + L2 Ridge + L2 Logistic + 自适应门控融合 MLP（Gated MLP）**。
+   - **轻量级 PyTorch 多模态时序小模型（`GatedTemporalNet`）**：`46,819` 参数，由 **2 层 GRU + 4 头时间自注意力（Temporal Self-Attention）+ 新闻编码 MLP + 跨模态门控融合 + 方向/收益双头** 构成，在 **16 只跨行业 A 股 × 450 交易日（共 `6,768` 条严格因果 20 日序列样本）** 上按日历时间严格切分（Train `4,720` / Val `1,024` / Blind OOS Test `1,024`，归一化仅拟合训练集）完成端到端训练，导出权重 `backend/models/gated_temporal_net.pt`（195 KB）与 `torch_training_report.json`，实时推理以 `0.35` 权重与 LightGBM/MLP 集成并进入闭环决策。
    - 在严格时间先后切分的 **Expanding-Window Walk-Forward 三折消融**上对比 `仅场内 / 仅新闻 / 门控跨模态融合`，报告 **RankIC、ROC-AUC、Brier Score、OOS 方向准确率与 LightGBM 特征重要性**。
    - 实现 Step 4 思路二 **Control Signal（5 维 `U_tgt` 控制矩阵 + Dual CFG `w_hist` + Euler ODE 引导）**，在相同随机种子下对比有无新闻控制路径变化 `ΔP / Δμ`，严格保证 `r_up / r_dn ≥ 0` 且 `λ = 0` 回退误差 `< 1e-6`。
 4. **40 异构混合多智能体群智 + 语料聚类蒸馏 + 2 轮真 LLM 辩论（`backend/app/swarm_agents.py`、`persona_distiller.py`、`llm_debate.py`）**
@@ -51,10 +52,12 @@ LLM_MODEL=glm-4-flash
 ### 2. 一键离线训练与评估报告导出
 ```powershell
 .\.venv\Scripts\python.exe backend\train_models.py
+.\.venv\Scripts\python.exe backend\train_torch_model.py
 ```
-将在 6 只跨行业 A 股上执行严格 Walk-Forward 训练与消融，导出 `backend/models/training_report.json` 与本地模型权重 `backend/models/multimodal_suite.joblib`。
+- `train_models.py` 在 6 只跨行业 A 股上执行严格 Walk-Forward 训练与消融，导出 `backend/models/training_report.json` 与 `multimodal_suite.joblib`。
+- `train_torch_model.py` 在 16 只跨行业 A 股 × 450 交易日上训练 PyTorch `GatedTemporalNet`（46,819 参数），导出 `backend/models/gated_temporal_net.pt` 与 `torch_training_report.json`（运行需安装 CPU 版 `torch`，若服务器未安装会自动优雅降级为 LightGBM/MLP 套件）。
 
-### 3. 运行全部 11 项自动化单元测试
+### 3. 运行全部 12 项自动化单元测试
 ```powershell
 $env:PYTHONPATH='backend;.'
 .\.venv\Scripts\python.exe -m unittest discover -s backend -p "test_*.py" -v
@@ -78,15 +81,19 @@ StockInsight/
 ├── .env.example                       # 环境变量模板（不含真实密钥）
 ├── README.md                          # 项目文档与复现指南
 ├── backend/
-│   ├── train_models.py                # 独立可复现多股训练与评估脚本
+│   ├── train_models.py                # 独立可复现多股 ML 训练与评估脚本
+│   ├── train_torch_model.py           # 独立可复现 PyTorch GatedTemporalNet 训练脚本
+│   ├── models/gated_temporal_net.pt   # 已训练 PyTorch 多模态时序小模型权重（195 KB）
+│   ├── models/torch_training_report.json # PyTorch 16 股时序盲测评估报告
 │   ├── models/training_report.json    # 6 股 Walk-Forward 训练评估报告
 │   ├── adapter.py / cleaner.py / db.py# 多源情报采集、清洗去重与 SQLite 时间截断
-│   ├── test_api.py                    # 11 项端到端与防泄露回归测试
+│   ├── test_api.py                    # 12 项端到端、防泄露与 PyTorch 推理回归测试
 │   ├── requirements.txt               # Python 依赖清单
 │   └── app/
 │       ├── main.py                    # FastAPI 路由入口（含 6 股批量实证接口）
 │       ├── live_market.py             # 三级行情容灾 + 1d / 30m 双周期 K 线
 │       ├── ml_models.py               # LightGBM/Ridge/Logistic/Gated MLP + Control Signal ODE
+│       ├── torch_ts_model.py          # PyTorch GRU + Self-Attention + 跨模态门控时序模型推理
 │       ├── swarm_agents.py            # 40 异构混合多智能体（15 LLM + 10 ML + 15 Rule）+ Stat Desk
 │       ├── persona_distiller.py       # TF-IDF/SVD + K-Means 语料聚类角色蒸馏
 │       ├── llm_debate.py              # 2 轮 5 回合 Bull/Bear/Judge 辩论引擎

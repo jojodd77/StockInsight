@@ -18,6 +18,7 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
   const [agentTab, setAgentTab] = useState<'all' | 'llm' | 'ml' | 'rule'>('all');
 
   const mlSuite = data?.ml_suite;
+  const torchModel = data?.torch_model;
   const ctrl = data?.control_signal;
   const hybrid = data?.hybrid_swarm;
   const rag = data?.layered_rag;
@@ -491,6 +492,42 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
                 <strong>{mlSuite.metrics?.accuracy_pct != null ? `${mlSuite.metrics.accuracy_pct}%` : '—'}</strong>
               </div>
             </div>
+
+            {/* PyTorch Deep Temporal Small Model (GatedTemporalNet) */}
+            {torchModel && torchModel.available && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--bg-glass-subtle)',
+                  border: '1px solid var(--border-glass)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <strong style={{ fontSize: 12, color: 'var(--accent)' }}>
+                    PyTorch 深度时序小模型（GatedTemporalNet · {(torchModel.param_count || 0).toLocaleString()} 参数）
+                  </strong>
+                  <span className="tag-chip live mono" style={{ fontSize: 10.5 }}>
+                    5日上涨 {torchModel.pred_up_prob_pct}% · 目标 {money(torchModel.pred_target_price)}
+                  </span>
+                </div>
+                <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                  <span>架构: 2层GRU + 4头时序自注意力 + 跨模态门控(权重 {Math.round((torchModel.gate_news_weight || 0) * 100)}%)</span>
+                  <span>训练集: {torchModel.train_stocks}只A股 / {torchModel.total_samples}条20日序列</span>
+                </div>
+                {torchModel.test_metrics && (
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                    <span>盲测 RankIC: <b>{torchModel.test_metrics.rank_ic ?? '—'}</b></span>
+                    <span>盲测 AUC: <b>{torchModel.test_metrics.auc ?? '—'}</b></span>
+                    <span>盲测 Brier: <b>{torchModel.test_metrics.brier ?? '—'}</b></span>
+                    <span>盲测准确率: <b>{torchModel.test_metrics.accuracy_pct ?? '—'}%</b> (Epoch {torchModel.best_epoch})</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 3-Way Ablation Table */}
             {mlSuite.ablation && (

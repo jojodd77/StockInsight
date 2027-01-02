@@ -12,6 +12,8 @@ for name in (
     "README.md", ".gitignore", ".dockerignore", "render.yaml", "start.py", "启动股察.cmd",
     "backend/requirements.txt", "backend/requirements-dev.txt", "backend/test_api.py", "backend/.env.example",
     "backend/adapter.py", "backend/cleaner.py", "backend/db.py",
+    "backend/train_models.py", "backend/train_torch_model.py",
+    "backend/models/gated_temporal_net.pt", "backend/models/torch_training_report.json", "backend/models/training_report.json",
     "frontend/package.json", "frontend/package-lock.json", "frontend/tsconfig.json", "frontend/index.html",
     "frontend/vite.config.ts", "frontend/vercel.json", "frontend/.env.example", "frontend/playwright.config.ts",
 ):

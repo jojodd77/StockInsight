@@ -34,6 +34,7 @@ from .ml_models import (
 from .persona_distiller import distill_personas_from_corpus
 from .rag_cio import build_and_retrieve_layered_rag, run_cio_decision
 from .swarm_agents import run_hybrid_swarm
+from .torch_ts_model import predict_with_torch_model
 
 BJT = timezone(timedelta(hours=8))
 
@@ -1469,6 +1470,9 @@ def run_multimodal_fusion(
     ml_suite, _ = train_and_predict_multimodal_suite(
         hist_bars, causal_news_series, target_idx=len(hist_bars) - 1, horizon=5
     )
+    torch_model = predict_with_torch_model(
+        hist_bars, causal_news_series, target_idx=len(hist_bars) - 1
+    )
     control_signal = generate_control_signal_paths(
         code=code,
         bars=hist_bars,
@@ -1548,7 +1552,11 @@ def run_multimodal_fusion(
     swarm_prob_pct = max(5.0, min(95.0, 50.0 + float(r2_stat["mu_swarm"]) * 45.0))
     debate_bull_pct = float(debate_transcript.get("bull_weight_pct", 50.0))
     ctrl_p_up_pct = float(control_signal["controlled"]["p_up_pct"])
-    ml_suite_prob_pct = float(ml_suite["pred_up_prob_pct"]) if ml_suite.get("pred_up_prob_pct") is not None else fusion_score["P_fusion_pct"]
+    tab_ml_prob_pct = float(ml_suite["pred_up_prob_pct"]) if ml_suite.get("pred_up_prob_pct") is not None else fusion_score["P_fusion_pct"]
+    if torch_model.get("available") and torch_model.get("pred_up_prob_pct") is not None:
+        ml_suite_prob_pct = round(0.65 * tab_ml_prob_pct + 0.35 * float(torch_model["pred_up_prob_pct"]), 1)
+    else:
+        ml_suite_prob_pct = tab_ml_prob_pct
 
     closed_loop_prob = round(
         0.40 * ml_suite_prob_pct
@@ -1610,6 +1618,7 @@ def run_multimodal_fusion(
         "trading_signal": trading_signal,
         "market_swarm": market_swarm,
         "ml_suite": ml_suite,
+        "torch_model": torch_model,
         "control_signal": control_signal,
         "hybrid_swarm": hybrid_swarm,
         "layered_rag": layered_rag,
