@@ -109,14 +109,18 @@ def run_multimodal_backtest(
     walkforward_retrains = 0
     news_coverage_days = 0
 
-    # Walk-Forward Online Credibility Feedback (Step 5 Slide 19):
-    # Strictly evaluates realized 5-day outcomes from past dates (t - 5) only,
-    # dynamically updating ML, Swarm, and CSI blend weights!
+    # Walk-Forward Online Credibility Feedback + Error-Driven Hard-Example Reweighting (Step 5 Slide 19):
+    # Strictly evaluates realized 5-day outcomes from past dates (t - 5) only!
     w_ml_cred = 0.45
     w_swarm_cred = 0.30
     w_csi_cred = 0.25
     cred_updates = 0
     last_ml_oos_metrics: dict = {}
+    hard_example_indices: set[int] = set()
+    realized_prob_residuals: list[float] = []
+    # Track exact Before-Feedback (raw ML) vs After-Feedback (calibrated + reweighted + Swarm) OOS accuracy & Brier
+    oos_eval_before: list[tuple[float, int]] = []
+    oos_eval_after: list[tuple[float, int]] = []
 
     for t in range(start_idx, end_idx + 1):
         bar = bars[t]
@@ -124,14 +128,27 @@ def run_multimodal_backtest(
         if u_t["news_count"] > 0:
             news_coverage_days += 1
 
-        # Online credibility update using strictly realized past horizon (t - 5 -> t)
+        # Online credibility & hard-example feedback update using strictly realized past horizon (t - 5 -> t)
         if t - 5 >= start_idx and (t - 5) in daily_signals:
             past_sig = daily_signals[t - 5]
-            actual_up = float(bar["close"]) > float(bars[t - 5]["close"])
+            actual_up = 1 if float(bar["close"]) > float(bars[t - 5]["close"]) else 0
             if past_sig["ml_trained"] and past_sig["ml_prob_pct"] is not None:
-                ml_hit = (past_sig["ml_prob_pct"] >= 50.0) == actual_up
-                sw_hit = (past_sig["swarm_prob_pct"] >= 50.0) == actual_up
-                csi_hit = (past_sig["p_fusion_pct"] >= 50.0) == actual_up
+                p_raw = past_sig["raw_ml_prob_pct"] / 100.0
+                p_fb = past_sig["combined_prob_pct"] / 100.0
+                oos_eval_before.append((p_raw, actual_up))
+                oos_eval_after.append((p_fb, actual_up))
+
+                ml_hit = (past_sig["ml_prob_pct"] >= 50.0) == bool(actual_up)
+                sw_hit = (past_sig["swarm_prob_pct"] >= 50.0) == bool(actual_up)
+                csi_hit = (past_sig["p_fusion_pct"] >= 50.0) == bool(actual_up)
+                if not ml_hit:
+                    # Feed back mispredicted bar index as hard example for next LightGBM/Ridge retrain!
+                    hard_example_indices.add(t - 5)
+                # Online residual bias (actual - predicted), smoothed over last 20 realized horizons
+                realized_prob_residuals.append(actual_up - p_raw)
+                if len(realized_prob_residuals) > 20:
+                    realized_prob_residuals.pop(0)
+
                 w_ml_cred = max(0.20, min(0.65, w_ml_cred + (0.02 if ml_hit else -0.015)))
                 w_swarm_cred = max(0.15, min(0.50, w_swarm_cred + (0.02 if sw_hit else -0.015)))
                 w_csi_cred = max(0.15, min(0.50, w_csi_cred + (0.015 if csi_hit else -0.01)))
@@ -144,16 +161,29 @@ def run_multimodal_backtest(
         mp = _simulate_kit_paths(code, bars[: t + 1], anchor_str, n_paths=16, horizon=10)
         fs = compute_late_fusion_score(mp["stats"], u_t, horizon=10)
 
-        # True Walk-Forward ML Suite retrain every 20 trading days AND on final day end_idx
+        # Causal online residual probability bias correction (damped by 0.35 to prevent overshoot)
+        bias_corr = (
+            max(-0.12, min(0.12, 0.35 * (sum(realized_prob_residuals) / len(realized_prob_residuals))))
+            if len(realized_prob_residuals) >= 5
+            else 0.0
+        )
+
+        # True Walk-Forward ML Suite retrain every 20 trading days using backtest hard-example weights!
         should_retrain = (cached_ml_suite is None) or ((t - start_idx) % retrain_interval == 0) or (t == end_idx)
-        ml_pred, cached_ml_suite = train_and_predict_multimodal_suite(
+        ml_pred_raw, cached_ml_suite = train_and_predict_multimodal_suite(
             bars_slice,
             news_series,
             target_idx=t,
             horizon=5,
             cached_suite=None if should_retrain else cached_ml_suite,
             run_ablation=(t == end_idx),
+            hard_example_indices=hard_example_indices if hard_example_indices else None,
+            prob_bias_correction=0.0,
         )
+        ml_pred = dict(ml_pred_raw)
+        raw_ml_prob_pct = ml_pred_raw.get("pred_up_prob_pct")
+        if raw_ml_prob_pct is not None and bias_corr != 0.0:
+            ml_pred["pred_up_prob_pct"] = round(max(5.0, min(95.0, raw_ml_prob_pct + bias_corr * 100.0)), 1)
         if should_retrain and cached_ml_suite.get("ready"):
             walkforward_retrains += 1
             last_ml_oos_metrics = ml_pred.get("metrics") or {}
@@ -209,6 +239,7 @@ def run_multimodal_backtest(
             "sigma_vol": round(sigma_vol, 4),
             "eff_pos_ratio": eff_pos_ratio,
             "ml_trained": ml_trained,
+            "raw_ml_prob_pct": raw_ml_prob_pct if ml_trained else None,
             "ml_prob_pct": ml_pred["pred_up_prob_pct"] if ml_trained else None,
             "ml_ret_pct": ml_pred["pred_return_pct"] if ml_trained else None,
             "swarm_prob_pct": swarm_prob_pct,
@@ -696,6 +727,7 @@ def run_multimodal_backtest(
         "latest_signal": latest_signal,
         "feedback_loop": {
             "credibility_updates": cred_updates,
+            "hard_examples_reweighted": len(hard_example_indices),
             "final_ml_weight": round(w_ml_cred, 3),
             "final_swarm_weight": round(w_swarm_cred, 3),
             "final_csi_weight": round(w_csi_cred, 3),
@@ -703,6 +735,13 @@ def run_multimodal_backtest(
             "reflection_cards_written": len(reflection_cards),
             "reflection_cards": reflection_cards[-5:],
             "ml_oos_metrics": last_ml_oos_metrics,
+            "before_vs_after_oos": {
+                "n_eval": len(oos_eval_after),
+                "before_brier": round(sum((p - y) ** 2 for p, y in oos_eval_before) / max(1, len(oos_eval_before)), 4) if oos_eval_before else None,
+                "after_brier": round(sum((p - y) ** 2 for p, y in oos_eval_after) / max(1, len(oos_eval_after)), 4) if oos_eval_after else None,
+                "before_acc_pct": round(sum(1 for p, y in oos_eval_before if (p >= 0.5) == bool(y)) / max(1, len(oos_eval_before)) * 100.0, 1) if oos_eval_before else None,
+                "after_acc_pct": round(sum(1 for p, y in oos_eval_after if (p >= 0.5) == bool(y)) / max(1, len(oos_eval_after)) * 100.0, 1) if oos_eval_after else None,
+            },
         },
         "metrics": {
             "total_return_pct": total_ret_pct,

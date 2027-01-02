@@ -153,21 +153,22 @@ def _fit_single_modality(
     y_dir: np.ndarray,
     col_idx: list[int],
     use_lgbm: bool = True,
+    sample_weight: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Fit Ridge + Logistic + optional LightGBM on selected feature columns."""
+    """Fit Ridge + Logistic + optional LightGBM on selected feature columns (supports error-driven sample_weight)."""
     Xs = X_train[:, col_idx]
     scaler = StandardScaler()
     Xs_norm = scaler.fit_transform(Xs)
 
     # 1. Ridge Regressor
     ridge = Ridge(alpha=5.0)
-    ridge.fit(Xs_norm, y_ret)
+    ridge.fit(Xs_norm, y_ret, sample_weight=sample_weight)
 
     # 2. L2 Logistic Classifier (handle single-class edge case safely)
     has_two_classes = len(np.unique(y_dir)) >= 2
     if has_two_classes:
         logreg = LogisticRegression(C=0.5, max_iter=300)
-        logreg.fit(Xs_norm, y_dir)
+        logreg.fit(Xs_norm, y_dir, sample_weight=sample_weight)
     else:
         logreg = None
 
@@ -188,7 +189,7 @@ def _fit_single_modality(
             random_state=42,
             verbose=-1,
         )
-        lgb_reg.fit(Xs, y_ret)
+        lgb_reg.fit(Xs, y_ret, sample_weight=sample_weight)
         if has_two_classes:
             lgb_clf = lgb.LGBMClassifier(
                 n_estimators=40,
@@ -203,7 +204,7 @@ def _fit_single_modality(
                 random_state=42,
                 verbose=-1,
             )
-            lgb_clf.fit(Xs, y_dir)
+            lgb_clf.fit(Xs, y_dir, sample_weight=sample_weight)
 
     return {
         "col_idx": col_idx,
@@ -282,9 +283,13 @@ def train_and_predict_multimodal_suite(
     horizon: int = 5,
     cached_suite: dict[str, Any] | None = None,
     run_ablation: bool = True,
+    hard_example_indices: set[int] | None = None,
+    prob_bias_correction: float = 0.0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Train LightGBM + Ridge + Calibrated Logistic + Gated Fusion MLP on strictly causal past
     data (`i + horizon <= target_idx`) and predict at `target_idx`.
+    Supports backtest-feedback error-driven sample reweighting (`hard_example_indices`) and
+    online residual probability calibration (`prob_bias_correction`).
     """
     max_train_i = target_idx - horizon
     min_start = 20
@@ -293,7 +298,8 @@ def train_and_predict_multimodal_suite(
         if max_train_i - min_start < 25:
             cached_suite = {"ready": False, "n_train": max(0, max_train_i - min_start)}
         else:
-            X_list, y_ret_list, y_dir_list = [], [], []
+            X_list, y_ret_list, y_dir_list, sw_list = [], [], [], []
+            hard_set = hard_example_indices or set()
             for i in range(min_start, max_train_i + 1):
                 c0 = float(bars[i]["close"])
                 c1 = float(bars[i + horizon]["close"])
@@ -303,16 +309,19 @@ def train_and_predict_multimodal_suite(
                 X_list.append(extract_cross_modal_features(bars, news_series, i))
                 y_ret_list.append(ret_h)
                 y_dir_list.append(1 if ret_h > 0 else 0)
+                # Backtest Feedback: upweight past mispredicted / stop-loss regimes (AdaBoost-style)
+                sw_list.append(1.8 if i in hard_set else 1.0)
 
             X = np.vstack(X_list)
             y_ret = np.array(y_ret_list, dtype=np.float64)
             y_dir = np.array(y_dir_list, dtype=np.int64)
+            sw = np.array(sw_list, dtype=np.float64) if hard_set else None
             n_total = len(X)
 
             # 1. Fit full-window models for inference at target_idx
-            m_market = _fit_single_modality(X, y_ret, y_dir, MARKET_IDX, use_lgbm=True)
-            m_news = _fit_single_modality(X, y_ret, y_dir, NEWS_IDX, use_lgbm=False)
-            m_fusion = _fit_single_modality(X, y_ret, y_dir, list(range(X.shape[1])), use_lgbm=True)
+            m_market = _fit_single_modality(X, y_ret, y_dir, MARKET_IDX, use_lgbm=True, sample_weight=sw)
+            m_news = _fit_single_modality(X, y_ret, y_dir, NEWS_IDX, use_lgbm=False, sample_weight=sw)
+            m_fusion = _fit_single_modality(X, y_ret, y_dir, list(range(X.shape[1])), use_lgbm=True, sample_weight=sw)
 
             # 2. Fit Gated Fusion MLP Classifier (Step 3 C2 / Step 4 Slide 13)
             mlp_scaler = StandardScaler()
@@ -467,6 +476,10 @@ def train_and_predict_multimodal_suite(
     if cached_suite["mlp_clf"] is not None:
         p_mlp = float(cached_suite["mlp_clf"].predict_proba(cached_suite["mlp_scaler"].transform(x_cur))[0, 1])
         pred_prob = 0.75 * pred_prob + 0.25 * p_mlp
+
+    # Apply strictly causal online residual probability calibration from past realized backtest errors
+    if prob_bias_correction != 0.0:
+        pred_prob = float(np.clip(pred_prob + prob_bias_correction, 0.05, 0.95))
 
     cur_close = float(bars[target_idx]["close"])
     pred_price = round(cur_close * (1.0 + pred_ret), 2)

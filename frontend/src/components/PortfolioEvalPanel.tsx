@@ -82,6 +82,42 @@ export function PortfolioEvalPanel({
               <strong>¥{(m.transfer_fee_total ?? 0).toFixed(1)} / ¥{(m.stamp_duty_total ?? 0).toFixed(0)}</strong>
             </div>
           </div>
+
+          {fb.before_vs_after_oos && fb.before_vs_after_oos.n_eval > 0 && (
+            <div
+              className="mono"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: 'var(--bg-glass-subtle)',
+                border: '1px solid var(--border-glass)',
+                fontSize: 12,
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <span>
+                <strong>回测错例加权重训：</strong>
+                累计强化 <b style={{ color: 'var(--accent)' }}>{fb.hard_examples_reweighted ?? 0}</b> 个历史误判样本（1.8× 权重）
+              </span>
+              <span>
+                <strong>同窗校准误差 Brier（越低越好）：</strong>
+                反馈前 {fb.before_vs_after_oos.before_brier} → 反馈后{' '}
+                <b className={(fb.before_vs_after_oos.after_brier ?? 1) <= (fb.before_vs_after_oos.before_brier ?? 1) ? 'up-text' : 'down-text'}>
+                  {fb.before_vs_after_oos.after_brier}
+                </b>
+              </span>
+              <span>
+                <strong>同窗 OOS 方向准确率：</strong>
+                反馈前 {fb.before_vs_after_oos.before_acc_pct}% → 反馈后{' '}
+                <b className={(fb.before_vs_after_oos.after_acc_pct ?? 0) >= (fb.before_vs_after_oos.before_acc_pct ?? 0) ? 'up-text' : 'down-text'}>
+                  {fb.before_vs_after_oos.after_acc_pct}%
+                </b>
+              </span>
+            </div>
+          )}
         </section>
       )}
 
