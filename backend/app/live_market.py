@@ -189,11 +189,13 @@ def _fetch_live_stock_tencent(code: str) -> dict | None:
         pct = round((change / prev) * 100, 2) if prev else 0.0
         market = "上海证券交易所" if code.startswith("6") else "深圳证券交易所"
         name = str(parts[1]).replace(" ", "").strip() or code
+        from .provider import STOCKS as _DEFAULT_STOCKS
+        default_industry = _DEFAULT_STOCKS[code].industry if code in _DEFAULT_STOCKS else "A股"
         res = {
             "code": code,
             "name": name,
             "market": market,
-            "industry": "A股",
+            "industry": default_industry,
             "currency": "CNY",
             "price": round(price, 2),
             "previous_close": round(prev, 2),
@@ -239,11 +241,14 @@ def fetch_live_stock(code: str) -> dict | None:
         turn = float(d["f168"]) / 100.0 if d.get("f168") not in (None, "-") else 0.0
         cap = float(d["f116"]) if d.get("f116") not in (None, "-") else 0.0
         market = "上海证券交易所" if code.startswith("6") else "深圳证券交易所"
+        from .provider import STOCKS as _DEFAULT_STOCKS
+        default_industry = _DEFAULT_STOCKS[code].industry if code in _DEFAULT_STOCKS else "A股"
+        raw_ind = str(d.get("f127") or "").strip()
         return {
             "code": code,
             "name": str(d["f58"]),
             "market": market,
-            "industry": str(d.get("f127") or "A股"),
+            "industry": raw_ind if (raw_ind and raw_ind != "-") else default_industry,
             "currency": "CNY",
             "price": round(price, 2),
             "previous_close": round(prev, 2),

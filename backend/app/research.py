@@ -254,13 +254,17 @@ def diagnose_stock(stock_dict: dict, bars: list[dict], question: str) -> dict:
     pos_text = '逼近布林上轨压力区' if boll_pos >= 80 else '贴近布林下轨支撑区' if boll_pos <= 25 else '运行在布林中轨附近'
 
     q = question.strip()
+    supports = sorted([v for v in (ma20, boll_l) if v <= close], reverse=True) or [min(ma20, boll_l)]
+    resistances = sorted([v for v in (ma20, boll_u) if v > close]) or [max(ma20, boll_u)]
+    sup_str = ' / '.join(f'¥{v:.2f}' for v in supports)
+    res_str = ' / '.join(f'¥{v:.2f}' for v in resistances)
     if any(k in q for k in ('支撑', '压力', '点位', '买点')):
         headline = f'【支撑与压力位分析 · {name} ({code})】'
         bullets = [
             f'当前价 ¥{close:.2f}，处于 20 日布林带 {boll_pos:.0f}% 分位（{pos_text}）。',
-            f'第一支撑位参考 MA20 均线 ¥{ma20:.2f}，强支撑参考布林下轨 ¥{boll_l:.2f}。',
-            f'上方压力位参考布林上轨 ¥{boll_u:.2f}，若放量站稳可打开上行空间。',
-            f'若按波段风控，跌破 ¥{min(ma20, boll_l) * 0.98:.2f} 建议警惕趋势走弱。',
+            f'下方支撑位参考 {sup_str}。',
+            f'上方压力位参考 {res_str}，若放量站稳可打开上行空间。',
+            f'若按波段风控，跌破 ¥{min(supports) * 0.98:.2f} 建议警惕趋势走弱。',
         ]
     elif any(k in q for k in ('估值', '定投', '贵', '便宜', 'PE')):
         val_comment = '估值相对偏低，具备一定安全边际' if 0 < pe < 15 else '估值处于合理成长区间' if 15 <= pe <= 35 else '估值偏高，更依赖业绩增速兑现' if pe > 35 else '暂无有效市盈率参考'
@@ -284,7 +288,7 @@ def diagnose_stock(stock_dict: dict, bars: list[dict], question: str) -> dict:
         bullets = [
             f'最新报价 ¥{close:.2f}（当日 {pct:+.2f}%），{trend_state}。',
             f'动能与强弱：RSI14 为 {rsi:.1f}（{rsi_state}）；{momentum}。',
-            f'关键区间：支撑关注 ¥{ma20:.2f} / ¥{boll_l:.2f}，压力关注 ¥{boll_u:.2f}（{pos_text}）。',
+            f'关键区间：下方支撑关注 {sup_str}，上方压力关注 {res_str}（{pos_text}）。',
             f'估值参考：PE {pe:.1f}x，PB {pb:.2f}x，换手率 {float(stock_dict.get("turnover_rate") or 0):.2f}%。',
         ]
 

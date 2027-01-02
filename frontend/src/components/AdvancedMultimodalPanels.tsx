@@ -471,7 +471,7 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
                 </h2>
                 <p>{mlSuite.model_name} · 训练样本 {mlSuite.n_train_samples} 条 · 门控新闻权重 {(mlSuite.gate_news_weight * 100).toFixed(0)}%</p>
               </div>
-              <span className="tag-chip live mono">5日上涨 {mlSuite.pred_up_prob_pct ?? '—'}%</span>
+              <span className="tag-chip live mono" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>5日上涨 {mlSuite.pred_up_prob_pct ?? '—'}%</span>
             </div>
 
             <div className="mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>

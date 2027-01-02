@@ -175,6 +175,10 @@ function App() {
     saveLocal('si-chart-v3', chartSettings);
   }, [chartSettings]);
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeTab]);
+
   // Global Cmd/Ctrl+K shortcut & outside click close
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

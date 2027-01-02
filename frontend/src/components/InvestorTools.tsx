@@ -127,9 +127,9 @@ export function InvestorTools({ stock, onNotify }: { stock: Stock; onNotify: (ms
             <strong style={{ fontSize: 18, color: 'var(--accent)' }}>¥{money(newAvgCost)}</strong>
           </div>
           <div className="tool-res-row">
-            <span>每股成本降低</span>
+            <span>{costDrop >= 0 ? '每股成本降低' : '每股成本增加'}</span>
             <strong className={costDrop >= 0 ? 'down-text' : 'up-text'}>
-              {costDrop >= 0 ? `-${money(costDrop)}` : `+${money(Math.abs(costDrop))}`} 元
+              {money(Math.abs(costDrop))} 元
             </strong>
           </div>
           <div className="tool-res-row">

@@ -1203,7 +1203,7 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
                 style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8 }}
               >
                 <div className="flow-tier-cell">
-                  <span>平均收益 μ_ret</span>
+                  <span style={{ fontSize: 10.5 }}>均值 μ_ret</span>
                   <strong className={data.market_paths.stats.mu_ret_pct >= 0 ? 'up-text' : 'down-text'}>
                     {signed(data.market_paths.stats.mu_ret_pct)}%
                   </strong>

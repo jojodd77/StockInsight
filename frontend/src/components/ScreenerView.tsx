@@ -14,7 +14,7 @@ export function ScreenerView({
   const [items, setItems] = useState<ScreenerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [preset, setPreset] = useState<Preset>('all');
-  const [maxPe, setMaxPe] = useState(100);
+  const [maxPe, setMaxPe] = useState(200);
   const [minChange, setMinChange] = useState(-10);
   const [onlyGolden, setOnlyGolden] = useState(false);
   const [industry, setIndustry] = useState('全部');
@@ -42,11 +42,11 @@ export function ScreenerView({
     setPreset(next);
     setIndustry('全部');
     if (next === 'all') {
-      setMaxPe(100);
+      setMaxPe(200);
       setMinChange(-10);
       setOnlyGolden(false);
     } else if (next === 'bull') {
-      setMaxPe(100);
+      setMaxPe(200);
       setMinChange(0);
       setOnlyGolden(true);
     } else if (next === 'value') {
@@ -54,11 +54,11 @@ export function ScreenerView({
       setMinChange(-10);
       setOnlyGolden(false);
     } else if (next === 'active') {
-      setMaxPe(100);
+      setMaxPe(200);
       setMinChange(1);
       setOnlyGolden(false);
     } else if (next === 'oversold') {
-      setMaxPe(100);
+      setMaxPe(200);
       setMinChange(-10);
       setOnlyGolden(false);
     }

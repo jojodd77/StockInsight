@@ -645,7 +645,10 @@ export const money = (value?: number | null) =>
     ? '—'
     : value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export const signed = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(2)}`;
+export const signed = (value: number) => {
+  const clean = Math.abs(value) < 0.005 ? 0 : value;
+  return `${clean > 0 ? '+' : ''}${clean.toFixed(2)}`;
+};
 
 export const stamp = (value: string) => value.replace('T', ' ').slice(0, 16);
 

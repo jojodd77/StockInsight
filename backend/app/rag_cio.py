@@ -270,11 +270,11 @@ def run_cio_decision(
         compliance_checks.append({"rule_id": "RULE_POLAR_VETO", "label": "高极化高波动否决", "passed": True, "detail": f"Polar={polar:.2f}，处于可控范围"})
 
     final_signal = "HOLD" if (raw_signal == "BUY" and veto_rules) else raw_signal
-    target_weight = round(min(0.80, max(0.0, p_max)) if final_signal == "BUY" else 0.0, 3)
+    target_weight = math.floor(min(0.80, max(0.0, p_max)) * 1000.0) / 1000.0 if final_signal == "BUY" else 0.0
     compliance_checks.append({
         "rule_id": "RULE_POS_BUDGET",
         "label": "动态仓位上限校验",
-        "passed": target_weight <= p_max + 1e-6,
+        "passed": target_weight <= p_max + 1e-9,
         "detail": f"目标仓位 {target_weight*100:.1f}% ≤ 风险预算上限 {p_max*100:.1f}%",
     })
 

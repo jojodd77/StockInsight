@@ -1596,6 +1596,9 @@ def run_multimodal_fusion(
         )
     trading_signal["action_en"] = trading_signal["action"]
     trading_signal["position_advice"] = trading_signal["suggested_position"]
+    trading_signal["invalidation_condition"] = (
+        f"失效与风控边界：若后续跌破 q25 防守参考（{st['q25_price']}）或触发止损线，当前 {trading_signal['action']} 信号自动失效；极端尾部风险看 q05（{st['q05_price']}）。"
+    )
     trading_signal["reason"] = (
         f"闭环融合触发 {trading_signal['action']} 信号（{sig_mode_tag}）：综合上涨概率 {closed_loop_prob:.1f}%，"
         f"{ml_block_label}、40-Agent群智 {swarm_prob_pct:.1f}%、2轮辩论裁决 {debate_bull_pct:.1f}%、Control Signal {ctrl_p_up_pct:.1f}%；"
