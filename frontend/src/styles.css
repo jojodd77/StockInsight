@@ -2118,7 +2118,7 @@ button {
 
 .app-footer {
   margin-top: 28px;
-  padding: 16px 4px 76px;
+  padding: 16px 136px 76px 4px;
   border-top: 1px solid var(--border-glass);
   display: flex;
   flex-wrap: wrap;

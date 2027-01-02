@@ -1209,19 +1209,19 @@ export function MultimodalFusionStudio({ stock, bars, dataMode, theme, onNotify,
                   </strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>波动率 σ_vol</span>
+                  <span style={{ fontSize: 10.5 }}>波动 σ_vol</span>
                   <strong>{data.market_paths.stats.sigma_vol_pct}%</strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>上涨占比 P_up</span>
+                  <span style={{ fontSize: 10.5 }}>上涨 P_up</span>
                   <strong style={{ color: 'var(--accent)' }}>{data.market_paths.stats.p_up_kit_pct}%</strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>较差情形 q05</span>
+                  <span style={{ fontSize: 10.5 }}>下沿 q05</span>
                   <strong className="down-text">{money(data.market_paths.stats.q05_price)}</strong>
                 </div>
                 <div className="flow-tier-cell">
-                  <span>乐观情形 q95</span>
+                  <span style={{ fontSize: 10.5 }}>上沿 q95</span>
                   <strong className="up-text">{money(data.market_paths.stats.q95_price)}</strong>
                 </div>
               </div>
