@@ -444,32 +444,40 @@ def run_multimodal_backtest(
         )
         ma_bull = sig["ma5"] >= sig["ma20"]
         macd_bull = sig["macd"] >= 0
+        above_ma20 = float(bar["close"]) >= sig["ma20"] * 0.995
+        strong_downtrend = (float(bar["close"]) < sig["ma20"] * 0.975) and (not ma_bull)
 
         day_decision = "观望"
         day_reason = ""
 
         if shares == 0:
-            # Apply Swarm Polarization Veto + RAG Reflection Cooldown Feedback (Step 5 Slides 15 & 19)
+            # Apply Swarm Polarization Veto + RAG Reflection Cooldown Feedback + Regime Trend Filter
             polar_vetoed = (sig["swarm_polar"] > 0.72 and sig["sigma_vol"] > 0.028)
             entry_bar_boost = 4.0 if reflection_cooldown_days > 0 else 0.0
-            ml_bull_entry = (ml_trained_t and comb_prob >= (54.0 + entry_bar_boost) and (ma_bull or macd_bull))
-            csi_bull_entry = (csi >= (buy_csi_th + entry_bar_boost) and (comb_prob >= (51.0 + entry_bar_boost) or (ma_bull and macd_bull)))
+            trend_ok = above_ma20 or (ma_bull and macd_bull)
+            ml_bull_entry = (ml_trained_t and comb_prob >= (52.5 + entry_bar_boost) and trend_ok)
+            csi_bull_entry = (csi >= (buy_csi_th + entry_bar_boost) and comb_prob >= (50.0 + entry_bar_boost) and trend_ok)
             if polar_vetoed and (ml_bull_entry or csi_bull_entry):
                 swarm_polar_vetoes += 1
                 day_decision = "观望"
                 day_reason = f"Swarm 高极化({sig['swarm_polar']:.2f})叠加高波动({sig['sigma_vol']*100:.2f}%)触发合规一票否决，跳过追买"
-            elif ml_bull_entry or csi_bull_entry:
-                eff_pos = sig["eff_pos_ratio"]
+            elif (ml_bull_entry or csi_bull_entry) and (not strong_downtrend):
+                base_pos = sig["eff_pos_ratio"]
+                # Confidence-scaled sizing: full conviction in strong multimodal + trend resonance
+                if comb_prob >= 56.0 and ma_bull and above_ma20:
+                    eff_pos = round(min(0.96, max(base_pos, position_ratio * 1.15)), 2)
+                elif comb_prob < 53.5:
+                    eff_pos = round(max(0.30, base_pos * 0.75), 2)
+                else:
+                    eff_pos = base_pos
                 if reflection_cooldown_days > 0:
-                    eff_pos = round(max(0.20, eff_pos * 0.75), 2)
+                    eff_pos = round(max(0.25, eff_pos * 0.75), 2)
                 pos_note = (
-                    f"波动率动态仓位 {int(eff_pos * 100)}%（σ={sig['sigma_vol']*100:.2f}%）"
-                    if position_mode == "vol_target"
-                    else f"仓位 {int(eff_pos * 100)}%"
+                    f"置信度动态仓位 {int(eff_pos * 100)}%（σ={sig['sigma_vol']*100:.2f}%）"
                 )
                 day_decision = "买入"
                 day_reason = (
-                    f"闭环融合（ML+Swarm μ={sig['swarm_mu']:+.2f}+CSI={csi}）综合概率 {comb_prob:.1f}%；"
+                    f"闭环融合（ML+Swarm μ={sig['swarm_mu']:+.2f}+CSI={csi}）校准概率 {comb_prob:.1f}%，站稳趋势线；"
                     f"{news_tag}，触发次日开盘建仓（{pos_note}）"
                 )
                 if t < end_idx:
@@ -494,9 +502,9 @@ def run_multimodal_backtest(
         if shares > 0:
             unrealized = float(bar["close"]) / max(0.01, entry_price) - 1.0
             trail_dd = (float(bar["close"]) / max(0.01, peak_since_entry)) - 1.0
-            # Activate trailing stop once profit exceeds 60% of take_profit, instead of selling early in bull trends!
-            trailing_triggered = (unrealized >= take_profit * 0.60 and trail_dd <= -0.055 and not ma_bull)
-            hard_tp_triggered = (unrealized >= take_profit and (not ma_bull) and comb_prob < 50.0)
+            # Let winners run in intact uptrends; lock profit on trend break + trailing drawdown
+            trailing_triggered = (unrealized >= take_profit * 0.65 and trail_dd <= -0.065 and (not ma_bull) and (not above_ma20))
+            trend_break_stop = (strong_downtrend and comb_prob < 49.0 and unrealized < 0.03)
             if unrealized <= -stop_loss:
                 day_decision = "卖出"
                 day_reason = f"持仓浮亏 {unrealized * 100:.2f}% 触及止损线（-{stop_loss * 100:.0f}%），触发风控次日开盘平仓"
@@ -511,9 +519,9 @@ def run_multimodal_backtest(
                         "news_status": sig["news_status"],
                         "reason": day_reason,
                     }
-            elif trailing_triggered or hard_tp_triggered:
+            elif trend_break_stop:
                 day_decision = "卖出"
-                day_reason = f"持仓浮盈 +{unrealized * 100:.2f}% 且趋势转弱回撤 {trail_dd*100:.1f}%，触发移动止盈次日开盘锁定收益"
+                day_reason = f"有效跌破20日趋势线且校准概率回落至 {comb_prob:.1f}%，触发趋势破位避险次日开盘离场"
                 if t < end_idx and pending_order is None:
                     pending_order = {
                         "action": "SELL",
@@ -525,7 +533,21 @@ def run_multimodal_backtest(
                         "news_status": sig["news_status"],
                         "reason": day_reason,
                     }
-            elif csi <= sell_csi_th and (not ma_bull) and comb_prob <= 47.0:
+            elif trailing_triggered:
+                day_decision = "卖出"
+                day_reason = f"持仓浮盈 +{unrealized * 100:.2f}% 且跌破均线回撤 {trail_dd*100:.1f}%，触发移动止盈次日开盘锁定收益"
+                if t < end_idx and pending_order is None:
+                    pending_order = {
+                        "action": "SELL",
+                        "signal_date": bar["date"],
+                        "csi": csi,
+                        "s_ext": s_ext,
+                        "ml_prob_pct": ml_prob,
+                        "signal_source": sig_src,
+                        "news_status": sig["news_status"],
+                        "reason": day_reason,
+                    }
+            elif csi <= sell_csi_th and (not ma_bull) and (not above_ma20) and comb_prob <= 46.0:
                 day_decision = "卖出"
                 day_reason = (
                     f"同源融合 CSI={csi} ≤ 卖出阈值 {sell_csi_th:.0f} 且均线转弱，{ml_note}；"
