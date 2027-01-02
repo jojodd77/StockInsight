@@ -1588,6 +1588,20 @@ def run_multimodal_fusion(
         "final_target_price": closed_loop_target_price,
     }
 
+    # Keep headline verdict, judge verdict, and narrative report 100% consistent with closed_loop_prob & CIO signal!
+    horizon_label = "未来 40 根 30m K线" if is_30m else "未来 5–10 日"
+    if trading_signal["action"] == "BUY":
+        headline_verdict = f"{horizon_label}偏多（买入信号）"
+    elif trading_signal["action"] == "SELL":
+        headline_verdict = f"{horizon_label}偏空（风控减仓）"
+    else:
+        headline_verdict = f"{horizon_label}震荡观望"
+
+    debate["judge"]["verdict"] = (
+        f"闭环融合综合方向得分 {closed_loop_prob}%（LightGBM+MLP {ml_suite_prob_pct:.1f}% / 40-Agent群智 {swarm_prob_pct:.1f}% / "
+        f"2轮辩论 {debate_bull_pct:.1f}% / Control Signal {ctrl_p_up_pct:.1f}%），CIO 终审指令 {trading_signal['action']}。"
+    )
+
     # Assemble base result
     result = {
         "code": code,
@@ -1650,10 +1664,9 @@ def run_multimodal_fusion(
     else:
         ev_tag = f"[{quantified_news[0]['evidence_id']}]" if quantified_news else "当前窗口"
         prob_detail = (
-            f"后融合规则概率 {fusion_score['P_fusion_pct']}%、5 日 ML 模型概率 {ml_model['pred_up_prob_pct']}%，"
-            f"合并得 5–10 日综合上涨概率 {combined_prob}%"
-            if ml_trained
-            else f"后融合规则概率 {fusion_score['P_fusion_pct']}%（ML 未训练），5–10 日综合上涨概率 {combined_prob}%"
+            f"经 LightGBM+MLP({ml_suite_prob_pct:.1f}%)、40-Agent群智({swarm_prob_pct:.1f}%)、"
+            f"2轮辩论裁决({debate_bull_pct:.1f}%) 与 Control Signal({ctrl_p_up_pct:.1f}%) 闭环融合，"
+            f"输出综合方向得分 {closed_loop_prob}%、CIO 终审指令 {trading_signal['action']}"
         )
         news_summary_clause = (
             f"场外以 {ev_tag} 等为主的综合情绪 {u_win['S_ext']:+.2f}、分歧度 {u_win['D_ext']:.2f}（场外得分 {fusion_score['Z_ext']:+.2f}）。"
