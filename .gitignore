@@ -19,6 +19,7 @@ artifacts/
 *.sqlite3-*
 *.pem
 *.key
+*.joblib
 *.tar.gz
 *.zip
 report.tex
