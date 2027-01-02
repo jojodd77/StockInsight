@@ -1052,7 +1052,7 @@ def _optional_llm_summary(
     """Optional OpenAI-compatible LLM narrative generator (grounded strictly on JSON evidence).
     Supports DeepSeek / Qwen / OpenAI via env vars or per-request headers.
     """
-    api_key = (llm_api_key or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
+    api_key = (llm_api_key or os.getenv("LLM_API_KEY") or "").strip()
     if not api_key:
         return None, "本地金融 NLP + 现场训练 ML 模型（支持一键接入 LLM API）"
     base_url = (llm_base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com/v1").rstrip("/")
@@ -1572,7 +1572,14 @@ def run_multimodal_fusion(
     closed_loop_ret_pct = round(0.60 * base_ml_ret + 0.25 * ctrl_drift_ret + 0.15 * swarm_tilt_ret, 2)
     closed_loop_target_price = round(market_paths["anchor_price"] * (1.0 + closed_loop_ret_pct / 100.0), 2)
 
-    # Sync top-level trading_signal & headline with the closed-loop prediction and CIO compliance veto!
+    # Sync top-level trading_signal, structured_reasons & headline with the closed-loop prediction and CIO compliance veto!
+    ml_block_label = (
+        f"ML+PyTorch集成(LightGBM/MLP {tab_ml_prob_pct:.1f}% + PyTorch {torch_model['pred_up_prob_pct']:.1f}% → {ml_suite_prob_pct:.1f}%)"
+        if torch_model.get("available") and torch_model.get("pred_up_prob_pct") is not None
+        else f"LightGBM+MLP({ml_suite_prob_pct:.1f}%)"
+    )
+    ml_block_short = f"ML+PyTorch({ml_suite_prob_pct:.1f}%)" if torch_model.get("available") else f"LightGBM+MLP({ml_suite_prob_pct:.1f}%)"
+
     if cio_ticket.get("vetoed"):
         trading_signal["action"] = "HOLD"
         trading_signal["action_zh"] = "观望（CIO合规否决）"
@@ -1583,9 +1590,24 @@ def run_multimodal_fusion(
         trading_signal["action_zh"] = "买入" if cio_ticket["signal"] == "BUY" else ("卖出" if cio_ticket["signal"] == "SELL" else "观望")
         trading_signal["tone"] = "bull" if cio_ticket["signal"] == "BUY" else ("bear" if cio_ticket["signal"] == "SELL" else "neutral")
         trading_signal["suggested_position"] = (
-            f"风险预算目标仓位 {cio_ticket['target_weight_pct']:.0f}%（p_max={r2_stat['p_max_pct']:.1f}%）"
+            f"风险预算目标仓位 {cio_ticket['target_weight_pct']:.1f}%（p_max={r2_stat['p_max_pct']:.1f}%）"
             if cio_ticket["signal"] == "BUY"
             else ("建议减仓/离场" if cio_ticket["signal"] == "SELL" else "轻仓观望")
+        )
+    trading_signal["action_en"] = trading_signal["action"]
+    trading_signal["position_advice"] = trading_signal["suggested_position"]
+    trading_signal["reason"] = (
+        f"闭环融合触发 {trading_signal['action']} 信号（{sig_mode_tag}）：综合上涨概率 {closed_loop_prob:.1f}%，"
+        f"{ml_block_label}、40-Agent群智 {swarm_prob_pct:.1f}%、2轮辩论裁决 {debate_bull_pct:.1f}%、Control Signal {ctrl_p_up_pct:.1f}%；"
+        f"5 日闭环目标价 ¥{closed_loop_target_price:.2f}（{closed_loop_ret_pct:+.2f}%），防守参考 q25（{st['q25_price']}）。"
+    )
+    if len(trading_signal.get("structured_reasons") or []) >= 2:
+        trading_signal["structured_reasons"][1]["metric"] = f"集成 {ml_suite_prob_pct:.1f}% / 闭环 {closed_loop_prob:.1f}%"
+        trading_signal["structured_reasons"][1]["detail"] = (
+            f"{ml_block_label}，闭环预测 5 日目标价 ¥{closed_loop_target_price:.2f}（{closed_loop_ret_pct:+.2f}%）"
+        )
+        trading_signal["structured_reasons"][1]["evidence_ref"] = (
+            "LightGBM + Gated MLP + PyTorch GRU" if torch_model.get("available") else "LightGBM + Gated MLP"
         )
     trading_signal["closed_loop_components"] = {
         "ml_suite_prob_pct": round(ml_suite_prob_pct, 1),
@@ -1606,7 +1628,7 @@ def run_multimodal_fusion(
         headline_verdict = f"{horizon_label}震荡观望"
 
     debate["judge"]["verdict"] = (
-        f"闭环融合综合方向得分 {closed_loop_prob}%（LightGBM+MLP {ml_suite_prob_pct:.1f}% / 40-Agent群智 {swarm_prob_pct:.1f}% / "
+        f"闭环融合综合方向得分 {closed_loop_prob}%（{ml_block_short} / 40-Agent群智 {swarm_prob_pct:.1f}% / "
         f"2轮辩论 {debate_bull_pct:.1f}% / Control Signal {ctrl_p_up_pct:.1f}%），CIO 终审指令 {trading_signal['action']}。"
     )
 
@@ -1636,9 +1658,9 @@ def run_multimodal_fusion(
             "path_10d_low_price": st["q05_price"],
             "path_10d_high_price": st["q95_price"],
             "plain_reason": (
-                f"闭环融合预测：LightGBM+MLP({ml_suite_prob_pct:.1f}%)×40% + 40-Agent群智({swarm_prob_pct:.1f}%)×25% "
+                f"闭环融合预测：{ml_block_short}×40% + 40-Agent群智({swarm_prob_pct:.1f}%)×25% "
                 f"+ 2轮辩论裁决({debate_bull_pct:.1f}%)×20% + Control Signal({ctrl_p_up_pct:.1f}%)×15% = {closed_loop_prob:.1f}%；"
-                f"CIO 终审指令 {trading_signal['action']}（目标仓位 {cio_ticket['target_weight_pct']:.0f}%）。"
+                f"CIO 终审指令 {trading_signal['action']}（目标仓位 {cio_ticket['target_weight_pct']:.1f}%）。"
             ),
         },
         "ml_model": ml_model,

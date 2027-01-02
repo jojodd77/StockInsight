@@ -65,7 +65,7 @@ def run_multiround_debate(
     llm_model: str | None = None,
 ) -> dict[str, Any]:
     """Run a 2-round (5-turn) Bull vs Bear vs Risk Judge debate on shared read-only evidence."""
-    key = (llm_api_key or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
+    key = (llm_api_key or os.getenv("LLM_API_KEY") or "").strip()
     url = (llm_base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com/v1").strip().rstrip("/")
     if url == "https://open.bigmodel.cn":
         url = "https://open.bigmodel.cn/api/paas/v4"

@@ -606,7 +606,7 @@ export function AdvancedMultimodalPanels({ data }: { data: any }) {
                 </h2>
                 <p>保持历史 K 线与随机种子不变，仅加入新闻 5 维控制矩阵 U_tgt + Dual CFG (w_hist={ctrl.w_hist}) + Euler ODE 引导 (λ={ctrl.ctrl_lambda})</p>
               </div>
-              <span className="tag-chip live mono">λ=0 误差 {ctrl.zero_fallback_max_err}</span>
+              <span className="tag-chip live mono" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>λ=0 误差 {ctrl.zero_fallback_max_err}</span>
             </div>
 
             <div className="mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>

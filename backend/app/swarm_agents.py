@@ -302,7 +302,7 @@ def _run_llm_agents(
     model: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Execute 15 LLM agents concurrently via asyncio.gather when API key is configured."""
-    key = (api_key or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
+    key = (api_key or os.getenv("LLM_API_KEY") or "").strip()
     url = (base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com/v1").strip().rstrip("/")
     if url == "https://open.bigmodel.cn":
         url = "https://open.bigmodel.cn/api/paas/v4"
